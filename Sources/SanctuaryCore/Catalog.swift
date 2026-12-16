@@ -43,7 +43,8 @@ public enum Catalog {
         "checkCancellation", "next", "makeIterator", "starts", "elementsEqual", "lexicographicallyPrecedes",
         "swapAt", "partition", "removeSubrange", "replaceSubrange", "appending",
         "addingTimeInterval", "timeIntervalSince", "timeIntervalSince1970", "date", "dateComponents",
-        "encode", "decode", "string", "unicodeScalars", "utf8", "utf16", "isNaN", "isFinite", "negate", "sorted", "firstIndex", "withCapacity",
+        "encode", "decode", "string", "unicodeScalars", "utf8", "utf16", "isNaN", "isFinite", "negate",
+        "sorted", "firstIndex", "withCapacity",
         "zip", "flatten", "lazy", "indices", "startIndex", "endIndex", "reduce", "min", "max",
         "interpolation", "fraction", "intersects", "contains", "isDisjoint", "symmetricDifference",
         "removeValue", "updateValue", "filter", "split", "adding",
@@ -94,7 +95,8 @@ public enum Catalog {
         d["OutputStream.*"] = ["fs"]
         for m in [
             "removeItem", "createDirectory", "contentsOfDirectory", "fileExists", "copyItem", "moveItem",
-            "createFile", "write(to:)", "write(toFile:)", "write(to:options:)", "write(to:atomically:encoding:)",
+            "createFile", "write(to:)", "write(toFile:)", "write(to:options:)",
+            "write(to:atomically:encoding:)",
         ] { d[".\(m)"] = ["fs"] }
         for t in ["fopen", "fread", "fwrite", "fclose", "unlink"] {
             d[t] = ["fs"]
@@ -109,7 +111,9 @@ public enum Catalog {
         for m in ["data(from:)", "data(for:)", "dataTask", "upload", "download"] { d[".\(m)"] = ["net"] }
 
         // db
-        for t in ["PostgresConnection", "PostgresClient", "SQLiteConnection", "SQLDatabase", "SQLiteDatabase"] {
+        for t in [
+            "PostgresConnection", "PostgresClient", "SQLiteConnection", "SQLDatabase", "SQLiteDatabase",
+        ] {
             d["\(t).*"] = ["db"]
         }
 
@@ -134,7 +138,8 @@ public enum Catalog {
         for t in [
             "UnsafePointer", "UnsafeMutablePointer", "UnsafeRawPointer", "UnsafeMutableRawPointer",
             "UnsafeBufferPointer", "UnsafeMutableBufferPointer", "UnsafeRawBufferPointer",
-            "UnsafeMutableRawBufferPointer", "Unmanaged", "OpaquePointer", "AutoreleasingUnsafeMutablePointer",
+            "UnsafeMutableRawBufferPointer", "Unmanaged", "OpaquePointer",
+            "AutoreleasingUnsafeMutablePointer",
         ] { d["\(t).*"] = ["unsafe"] }
         for b in [
             "unsafeBitCast", "unsafeDowncast", "withUnsafePointer", "withUnsafeMutablePointer",

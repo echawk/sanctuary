@@ -37,6 +37,10 @@ Exit codes: 0 clean, 1 violations, 2 usage or parse error. `--report` also lists
 inferred effects of every function. `--json` writes declared and inferred effects and
 violations per function, plus a trust report (catalog entries, user effects, unknown callees).
 
+Adopting on a legacy module: `--baseline sanctuary-baseline.json --update-baseline` records the
+current violations; later runs with `--baseline sanctuary-baseline.json` fail only on new ones.
+Entries are keyed by function signature and effect (no line numbers), with a count.
+
 ## Effects
 
 `io` (umbrella over `fs`, `net`, `db`, `env`, `log`), `fs`, `net`, `db`, `clock`, `random`,

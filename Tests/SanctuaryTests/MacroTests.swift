@@ -13,8 +13,8 @@ private let macros: [String: Macro.Type] = ["Pure": PureMacro.self, "Effects": E
             func f() {}
             """,
             expandedSource: """
-            func f() {}
-            """,
+                func f() {}
+                """,
             macros: macros)
     }
 
@@ -25,8 +25,8 @@ private let macros: [String: Macro.Type] = ["Pure": PureMacro.self, "Effects": E
             func f() {}
             """,
             expandedSource: """
-            func f() {}
-            """,
+                func f() {}
+                """,
             macros: macros)
     }
 }

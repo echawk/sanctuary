@@ -1,0 +1,115 @@
+/// Name-based resolution of call sites and property accesses to call-graph nodes. No type facts exist
+/// yet, so every candidate with a matching name and labels is a target (a union, never a guess).
+extension Solver {
+    typealias Resolution = (targets: [FuncInfo], effects: [EffectName], unknown: Bool)
+
+    /// Source targets, intrinsic effects from the catalog, and whether the callee is unknown.
+    func resolve(_ site: CallSite, in f: FuncInfo) -> Resolution {
+        if site.alwaysPure { return ([], [], false) }
+        if site.kind == .op {
+            // Operators are pure unless the source declares one; unknown ones are never `.io`.
+            let cands = (byName[site.name] ?? []).filter {
+                $0.kind == .function && $0.accepts(site.labels ?? [])
+            }
+            return (cands, [], false)
+        }
+        let isTypeCall = site.kind == .bare && site.name.first?.isUppercase == true
+        var (targets, matched) = candidates(site, in: f, isTypeCall: isTypeCall)
+
+        // Unannotated protocol requirements are unknown dispatch (.io).
+        var effects: [EffectName] = []
+        targets = targets.filter { t in
+            let unknownDispatch = t.kind == .requirement && t.declared == nil
+            if unknownDispatch { effects.append("io") }
+            return !unknownDispatch
+        }
+        let hit = catalogHit(site, isTypeCall: isTypeCall)
+        if let hit, !(site.kind == .bare && matched && !isTypeCall) { effects.append(contentsOf: hit) }
+        let known = matched || hit != nil || !effects.isEmpty
+        if known || site.isReference { return (targets, effects, false) }
+        effects.append("io")
+        return (targets, effects, true)
+    }
+
+    private func catalogHit(_ site: CallSite, isTypeCall: Bool) -> [EffectName]? {
+        if isTypeCall {
+            return Catalog.lookup(
+                qualifier: site.name, bare: false, name: "init", labels: site.labels, extra: extra)
+        }
+        return Catalog.lookup(
+            qualifier: site.qualifier, bare: site.kind == .bare, name: site.name, labels: site.labels,
+            extra: extra)
+    }
+
+    private func candidates(
+        _ site: CallSite, in f: FuncInfo, isTypeCall: Bool
+    ) -> (targets: [FuncInfo], matched: Bool) {
+        guard let labels = site.labels else {
+            // Plain reference to a name that is also a method: that is a function value, not a call.
+            let known = site.kind == .member && !(byName[site.name] ?? []).isEmpty
+            return ([], known || (site.kind == .member && props[site.name] != nil))
+        }
+        if isTypeCall || site.name == "init" {
+            let tname = isTypeCall ? site.name : (site.qualifier ?? "")
+            let inits = (byName["init"] ?? []).filter { $0.typeName == tname && $0.accepts(labels) }
+            // Memberwise initialisation runs the stored-property initialisers and nothing else.
+            let targets = inits.isEmpty ? (implicit[tname] ?? []) : inits
+            return (targets, facts.typeNames.contains(tname))
+        }
+        let cands = methodCandidates(site, labels: labels, in: f)
+        return (cands, !cands.isEmpty || facts.enumCases.contains(site.name))
+    }
+
+    private func methodCandidates(_ site: CallSite, labels: [String], in f: FuncInfo) -> [FuncInfo] {
+        var cands = (byName[site.name] ?? []).filter { $0.kind != .initializer && $0.accepts(labels) }
+        if site.kind == .bare {
+            let local = cands.filter { $0.typeName == nil || $0.typeName == f.typeName }
+            if !local.isEmpty { cands = local }
+        } else if let q = site.qualifier, facts.typeNames.contains(q) {
+            let own = cands.filter { $0.typeName == q }
+            if !own.isEmpty { cands = own }
+        }
+        // A requirement stands for all of its conformances.
+        if let req = cands.first(where: { $0.kind == .requirement }) {
+            let proto = req.typeName ?? ""
+            cands = cands.filter {
+                $0.kind == .requirement || !(facts.conforms[$0.typeName ?? ""]?.contains(proto) ?? false)
+            }
+        }
+        return cands
+    }
+
+    /// Accessor nodes a read or write of `ref` may run.
+    func resolveProperty(_ ref: PropRef, in f: FuncInfo) -> [FuncInfo] {
+        guard var cands = props[ref.name] else { return [] }
+        if ref.bare, f.locals.contains(ref.name) { return [] }  // a local shadows the property
+        cands = cands.filter { runs($0, for: ref.access) }
+        if let labels = ref.labels { cands = cands.filter { $0.accepts(labels) } }
+        cands = narrowed(cands, ref, in: f)
+        // Swift runs no observers for writes to a property from its own type's initialiser.
+        if f.kind == .initializer, ref.bare || ref.qualifier == "self" {
+            cands = cands.filter { !($0.kind == .observer && $0.typeName == f.typeName) }
+        }
+        return cands
+    }
+
+    private func runs(_ node: FuncInfo, for access: Access) -> Bool {
+        let onRead = node.kind == .getter || (node.kind == .propertyInit && node.runsOnRead)
+        let onWrite = node.kind == .setter || node.kind == .observer
+        switch access {
+        case .read: return onRead
+        case .write: return onWrite
+        case .readWrite: return onRead || onWrite
+        }
+    }
+
+    private func narrowed(_ cands: [FuncInfo], _ ref: PropRef, in f: FuncInfo) -> [FuncInfo] {
+        if ref.bare { return cands.filter { $0.typeName == nil || $0.typeName == f.typeName } }
+        guard let q = ref.qualifier else { return cands }
+        if q == "self" || q == "Self" {
+            return f.typeName.map { t in cands.filter { $0.typeName == t } } ?? cands
+        }
+        if facts.typeNames.contains(q) { return cands.filter { $0.typeName == q } }
+        return cands
+    }
+}

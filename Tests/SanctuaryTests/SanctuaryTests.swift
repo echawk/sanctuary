@@ -2,7 +2,8 @@ import Foundation
 import SanctuaryCore
 import Testing
 
-private let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures")
+private let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent(
+    "Fixtures")
 
 private func run(_ names: String..., config: Config = Config()) throws -> Report {
     let inputs = try names.map { n -> SourceInput in
@@ -13,7 +14,10 @@ private func run(_ names: String..., config: Config = Config()) throws -> Report
 }
 
 private func fn(_ r: Report, _ name: String) -> FunctionReport {
-    r.functions.first { $0.name.hasPrefix(name + "(") }!
+    guard let f = r.functions.first(where: { $0.name.hasPrefix(name + "(") }) else {
+        fatalError("no function named \(name) in the report")
+    }
+    return f
 }
 
 @Suite struct EffectsCheckerTests {
@@ -58,15 +62,16 @@ private func fn(_ r: Report, _ name: String) -> FunctionReport {
     }
 
     @Test func userEffectFromConfig() throws {
-        let cfg = try Config.parse(yaml: """
-            effects:
-              - name: weather
-                implies: [net]
-            catalog:
-              - symbol: WeatherClient.forecast
-                effects: [weather]
-                reason: wraps a weather REST API
-            """)
+        let cfg = try Config.parse(
+            yaml: """
+                effects:
+                  - name: weather
+                    implies: [net]
+                catalog:
+                  - symbol: WeatherClient.forecast
+                    effects: [weather]
+                    reason: wraps a weather REST API
+                """)
         let r = try run("ConfigEffect", config: cfg)
         #expect(fn(r, "viaPure").violations.map(\.effect) == ["weather"])
         #expect(fn(r, "viaWeather").violations.isEmpty)

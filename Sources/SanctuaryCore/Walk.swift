@@ -10,7 +10,10 @@ public enum FileWalker {
             guard fm.fileExists(atPath: p, isDirectory: &isDir) else {
                 throw Config.ConfigError(description: "no such path: \(p)")
             }
-            if !isDir.boolValue { out.append(p); continue }
+            if !isDir.boolValue {
+                out.append(p)
+                continue
+            }
             guard let en = fm.enumerator(atPath: p) else { continue }
             for case let rel as String in en {
                 let comps = rel.split(separator: "/")

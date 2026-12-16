@@ -17,7 +17,10 @@ func narrowToWide() { fetchWeather() }
 func wideToNarrow() { fetchNet() }
 
 @Effects(.io)
-func umbrellaOK() { _ = FileManager.default; print("x") }
+func umbrellaOK() {
+    _ = FileManager.default
+    print("x")
+}
 
 @Effects(.fs)
 func umbrellaNarrow() { print("x") }

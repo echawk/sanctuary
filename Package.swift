@@ -40,6 +40,8 @@ let package = Package(
                 "Sanctuary",
                 "SanctuaryCore",
                 "SanctuaryMacros",
+                .product(name: "SwiftSyntax", package: "swift-syntax"),
+                .product(name: "SwiftParser", package: "swift-syntax"),
                 .product(name: "SwiftSyntaxMacrosTestSupport", package: "swift-syntax"),
             ],
             exclude: ["Fixtures"]

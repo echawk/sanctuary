@@ -1,4 +1,7 @@
-struct Quantity { var amount: Int; var unit: String }
+struct Quantity {
+    var amount: Int
+    var unit: String
+}
 
 @Pure
 func add(_ a: Int, _ b: Int) -> Int { a + b }

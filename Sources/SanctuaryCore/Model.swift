@@ -4,7 +4,24 @@ public struct SourceLoc: Sendable, Hashable, Codable {
     public var column: Int
 }
 
-enum CallKind { case bare, member }
+enum CallKind { case bare, member, op }
+
+enum Access { case read, write, readWrite }
+
+/// A syntactic read or write of a name that may be a computed property, subscript or stored property
+/// with an initialiser or observers.
+struct PropRef {
+    var loc: SourceLoc
+    var name: String
+    /// Receiver: a type name, `self`/`Self`, or another simple identifier. nil for a bare name.
+    var qualifier: String?
+    var access: Access
+    var display: String
+    /// Argument labels for subscripts (`"_"` unlabeled, `"*"` trailing closure); nil for properties.
+    var labels: [String]?
+    /// A plain identifier with no receiver.
+    var bare = false
+}
 
 struct CallSite {
     var loc: SourceLoc
@@ -28,7 +45,13 @@ struct ParamInfo {
     var variadic: Bool
 }
 
-enum FuncKind { case function, initializer, requirement }
+enum FuncKind {
+    case function, initializer, requirement
+    /// Accessors, stored-property initialisers and `deinit` are call-graph nodes too.
+    case getter, setter, observer, propertyInit, deinitializer
+
+    var isAccessor: Bool { self == .getter || self == .setter || self == .observer || self == .propertyInit }
+}
 
 final class FuncInfo {
     let id: Int
@@ -43,9 +66,14 @@ final class FuncInfo {
     var calls: [CallSite] = []
     var identRefs: [(name: String, loc: SourceLoc)] = []
     var memberRefs: [(qualifier: String, name: String, loc: SourceLoc)] = []
+    var propRefs: [PropRef] = []
     var locals: Set<String> = []
     var hasBody: Bool
     var pureByConfig = false
+    /// `get`, `set`, `willSet`, `didSet` for accessor nodes.
+    var accessorName: String?
+    /// Static, class or global stored property: its initialiser runs on first read, not at construction.
+    var runsOnRead = false
 
     init(
         id: Int, name: String, typeName: String?, kind: FuncKind, params: [ParamInfo],
@@ -64,7 +92,14 @@ final class FuncInfo {
 
     var qualifiedName: String {
         let base = typeName.map { "\($0).\(name)" } ?? name
-        return base + "(" + params.map { $0.label == "_" ? "_:" : "\($0.label):" }.joined() + ")"
+        let sig = "(" + params.map { $0.label == "_" ? "_:" : "\($0.label):" }.joined() + ")"
+        switch kind {
+        case .getter, .setter, .observer:
+            return base + (name == "subscript" ? sig : "") + " { \(accessorName ?? "get") }"
+        case .propertyInit: return base + " { init }"
+        case .deinitializer: return base
+        default: return base + sig
+        }
     }
 
     /// Whether a call with `labels` can bind to this declaration.
@@ -85,12 +120,6 @@ final class FuncInfo {
         }
         return go(0, 0)
     }
-}
-
-struct FileFacts {
-    var path: String
-    var funcs: [FuncInfo] = []
-    var userEffects: [EffectName: [EffectName]] = [:]
 }
 
 struct ProgramFacts {
