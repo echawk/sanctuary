@@ -41,9 +41,13 @@ extension Solver {
 
     /// The project assumption (`assume` first, then `catalog`) that covers `name`: an exact symbol, or a
     /// qualified name ending in `*` whose prefix `name` starts with.
-    func assumption(matching name: String) -> (name: String, reason: String)? {
-        for e in config.assume where Self.symbolMatches(e.symbol, name) { return (e.symbol, e.reason) }
-        for e in config.catalog where Self.symbolMatches(e.symbol, name) {
+    func assumption(matching name: String, usr: String? = nil) -> (name: String, reason: String)? {
+        // The leaf carries the call signature (`CGMP.add(_:_:)`); an entry may omit it, or name the USR.
+        let names = [name, QualifiedNames.baseName(of: name)] + (usr.map { [$0] } ?? [])
+        for e in config.assume where names.contains(where: { Self.symbolMatches(e.symbol, $0) }) {
+            return (e.symbol, e.reason)
+        }
+        for e in config.catalog where names.contains(where: { Self.symbolMatches(e.symbol, $0) }) {
             return (e.symbol, e.reason ?? "")
         }
         return nil

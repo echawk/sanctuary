@@ -28,6 +28,7 @@ accessors: put the attribute on the property, or on a `get`/`set` only for the c
 sanctuary check [--config .sanctuary.yml] [--json report.json] [--report]
                 [--baseline file [--update-baseline]]
                 [--index-store dir | --build package [--target name]] [--scratch dir]
+                [--dependencies all|none|name,name] [--build-root dir] [--timings]
                 [-Werror group] [-Wwarning group] [-warnings-as-errors] [-suppress-warnings]
                 [-strict-effects=minimal|targeted|complete] <paths...>
 sanctuary assumptions [--config f] [index options] [--all] <paths...>
@@ -44,6 +45,9 @@ sanctuary dump-index <store> <files...>
 | `--build package` | run `swift build` on the package, then use the index store it wrote; `<paths>` defaults to `<package>/Sources` |
 | `--target name` | with `--build`: build only that target |
 | `--scratch dir` | writable directory for temporary files; default `<store>/../sanctuary-scratch` |
+| `--dependencies sel` | with an index: infer effects from the sources of the dependency packages: `all`, `none` (default) or package names separated by commas; the config key is `dependencies:` (see "Dependencies") |
+| `--build-root dir` | the SwiftPM scratch folder that holds `workspace-state.json` and `checkouts/`; default: the nearest folder above the index store that has one |
+| `--timings` | print the time of the index load and of the analysis to stderr |
 | `--baseline file` | fail only on violations the file does not list |
 | `--update-baseline` | rewrite the baseline from the current violations and exit 0 |
 | `-Werror group` | turn the warnings of a diagnostic group into errors (repeatable) |
@@ -196,6 +200,7 @@ catalog:                       # extra known APIs; every entry needs a reason
     reason: Date()
 ignore: ["**/Generated/**"]    # files that are skipped
 default_pure: ["Sources/Domain/**"]   # every function there is checked as @Pure
+dependencies: none           # none | all | [package names]: infer effects from dependency sources (index mode)
 ```
 
 Entries without a reason are rejected. The project's entries come first, then the built-in ones;
@@ -288,6 +293,40 @@ has effects inserted into its body, and the named `@Pure` drivers must report th
 
 Coverage floor (CI gate): `SANCTUARY_FLOOR=90`.
 
+## Dependencies
+
+By default only the files you pass are analysed, and every call into another package is a catalog entry or
+`.unknown`. SwiftPM builds dependencies from source, so with an index store the dependencies can be analysed
+too:
+
+```sh
+sanctuary check --build server --dependencies all Sources
+sanctuary check --index-store dir --dependencies swift-nio,postgres-nio Sources    # named packages only
+```
+
+or `dependencies: all` (`none`, or a list of package names) in `.sanctuary.yml`; the flag wins and the default
+is `none`. The sources are found through SwiftPM's `workspace-state.json` (`<package>/.build`, or the
+folder above the index store that has one; `--build-root` names it). Only the files the build compiled are read.
+
+- A dependency function is a call-graph node with inferred effects. It is never checked and never reported:
+  only the project's own annotated functions are. Its own `@Pure` or `@Effects(...)` is honoured as a declared
+  contract, like any other callee's.
+- The catalog is needed only at the boundary, where there is no Swift source: the toolchain (standard library,
+  Foundation, Dispatch), C and FFI, and system calls. libc is in the built-in catalog with a reason per entry
+  (`socket`, `read`, `kevent`, `open`, `getaddrinfo`, `clock_gettime`, `arc4random`, ...). Any other C symbol is
+  `.unknown`, and the diagnostic names it with its Clang module (`CGMP.__gmpz_add(_:_:_:)`); vouch for it with
+  `assume:`. The core catalog no longer lists PostgresNIO, SQLKit, swift-nio, AsyncHTTPClient, swift-log or
+  Hummingbird: without `--dependencies` they are `.unknown`.
+- With `all`, a public protocol that a dependency declares is closed world (every module of the build is
+  analysed, so its conformances are known). Callbacks from the library into source (`sorted()` into `<`,
+  interpolation into `description`) reach the implementations of the caller's own package only.
+- A realistic database or HTTP call infers to a large set (`clock`, `env`, `fs`, `io`, `log`, `net`, `random`,
+  `unknown`, ...), because NIO's event loop, logging and connection pool really do all of that and every
+  dispatch is the union of the package's implementations. Inference never says `.db`: that is a user effect,
+  declared at the seam with `assume:` or `@Effects(.db, unchecked: "...")`.
+
+See [`docs/index-store.md`](docs/index-store.md) for the details, the cost and the limits.
+
 ## Known limits
 
 - Both modes: closures are attributed to the enclosing function; a stored closure, a closure read from a
@@ -298,6 +337,9 @@ Coverage floor (CI gate): `SANCTUARY_FLOOR=90`.
   function count once; macros and `Task` ordering are not modelled. A property wrapper from outside the
   analysed files that is not in the built-in list is an unknown callee at each use.
 - `docs/coverage.md` lists every Swift construct a real-world codebase uses with its status (`covered`, `covered-io`, `gap`).
+- Dependencies: code the build did not compile (another platform, an inactive `#if` branch) is read by name inside
+  its own package; a callback from a project call into a dependency type's implementation is not seen (see
+  "Dependencies").
 - Index mode: closed-world dispatch (only implementations in the analysed files are known; a
   conformance in another module is not); members the compiler synthesises for a source type
   (`rawValue`, `allCases`, memberwise and Codable members) are pure; local functions have no index

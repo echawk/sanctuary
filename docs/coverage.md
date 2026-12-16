@@ -77,11 +77,17 @@ Fixture names are `Coverage<Name>.swift` unless stated. Mutation: `corpus` is `C
 | `Sequence` algorithm (`map`) over a source sequence | none | 0 | gap (covered only by the callback union) | CbSequence |
 | subscripts taking closures | none | 0 | gap (closure parameter kinds of a subscript are not tracked) | none |
 | `inout` closure or `@autoclosure` parameter | — | few | covered-unknown for `@autoclosure` stored, else covered | Closures |
+| C function from a system header (`socket`, `read`, `kevent`) | dependency code | n/a to a real-world codebase itself | covered (libc catalog, round 6) | DepProject |
+| C function of another C library (`CFixture.fixture_add`) | — | few | covered-unknown (`.unknown` naming the module and symbol; `assume:` vouches) | DepProject |
+| C struct field, enumerator, object-like macro, imported struct `init` | dependency code | many | covered (pure data) | DepProject |
+| public protocol declared in a dependency | `server` through Hummingbird, NIO | many | covered (closed world under `--dependencies all`, open otherwise) | DepProject |
+| dependency code the build did not compile (other platform, inactive `#if`) | swift-nio, swift-collections | ~1.9k functions in `server/` | covered by name inside its own package (a project call to it is not traced) | none |
 
 ## Imprecision that is designed in
 
 - A callback into source is the union of every implementation of the protocol requirement, filtered by
   declared conformance. Neither mode knows the element type of `sorted()` or the type behind `"\(x)"`.
+  With dependencies analysed the union is per package: a call from package P reaches the implementations in P only.
 - Default argument expressions are charged to the callee, so every call carries their effects even when
   the caller passes the argument.
 - `callAsFunction` on a value of unknown type is `[clock, io]` syntactically (every implementation by

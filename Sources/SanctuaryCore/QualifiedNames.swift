@@ -16,14 +16,18 @@ struct QualifiedName: Hashable {
 }
 
 enum QualifiedNames {
-    /// Qualified names for `usrs` (USR -> (name as the index spells it)).
-    static func resolve(_ symbols: [String: String], scratch: String) -> [String: QualifiedName] {
+    /// Qualified names for `usrs` (USR -> (name as the index spells it)). `cModules` names the Clang module of a
+    /// C function, which its USR does not carry.
+    static func resolve(
+        _ symbols: [String: String], scratch: String, cModules: [String: String] = [:]
+    ) -> [String: QualifiedName] {
         var out: [String: QualifiedName] = [:]
         var swiftUSRs: [(usr: String, name: String)] = []
         for (usr, name) in symbols.sorted(by: { $0.key < $1.key }) {
             if usr.hasPrefix("s:") {
                 swiftUSRs.append((usr, name))
-            } else if let q = clang(usr: usr, name: name) {
+            } else if var q = clang(usr: usr, name: name) {
+                if let m = cModules[usr] { q.components.insert(m, at: 0) }
                 out[usr] = q
             }
         }

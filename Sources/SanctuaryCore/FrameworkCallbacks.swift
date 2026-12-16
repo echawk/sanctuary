@@ -71,9 +71,15 @@ enum FrameworkCallbacks {
 }
 
 extension Solver {
-    /// Source implementations that the standard library or Foundation may call for `kind`.
-    func callbackTargets(_ kind: CallbackKind) -> [FuncInfo] {
-        if let cached = callbackCache[kind] { return cached }
+    /// Source implementations that the standard library or Foundation may call for `kind`, from code in the
+    /// package of `f`.
+    /// The project reaches the project's implementations and a dependency function those of its own package.
+    /// Without this, every `==`, `hash(into:)`, `description` and `encode(to:)` of every analysed dependency would be
+    /// a callee of every `Set.insert` and string interpolation, and the effects of all of them would reach all code
+    /// (`docs/design.md`). The cost: a project call that makes the library call a dependency type's
+    /// implementation is not seen.
+    func callbackTargets(_ kind: CallbackKind, from f: FuncInfo) -> [FuncInfo] {
+        if let cached = callbackCache[kind]?[f.package] { return cached }
         let nodes: [FuncInfo]
         switch kind {
         case .ordering: nodes = implementations(named: "<", labels: ["_", "_"], kind: kind)
@@ -93,8 +99,9 @@ extension Solver {
                 (props["description"] ?? []).filter { $0.kind == .getter && conformsFor($0, kind) }
                 + (props["debugDescription"] ?? []).filter { $0.kind == .getter && conformsFor($0, kind) }
         }
-        callbackCache[kind] = nodes
-        return nodes
+        let scoped = nodes.filter { $0.package == f.package }
+        callbackCache[kind, default: [:]][f.package] = scoped
+        return scoped
     }
 
     private func implementations(named name: String, labels: [String], kind: CallbackKind) -> [FuncInfo] {
@@ -111,11 +118,11 @@ extension Solver {
     }
 
     /// Callbacks triggered by a call or reference named `name`.
-    func callbackTargets(named name: String, labels: [String]?) -> [FuncInfo] {
+    func callbackTargets(named name: String, labels: [String]?, from f: FuncInfo) -> [FuncInfo] {
         var seen: Set<Int> = []
         var out: [FuncInfo] = []
         for k in FrameworkCallbacks.kinds(named: name, labels: labels) {
-            for n in callbackTargets(k) where seen.insert(n.id).inserted { out.append(n) }
+            for n in callbackTargets(k, from: f) where seen.insert(n.id).inserted { out.append(n) }
         }
         return out
     }
@@ -123,7 +130,9 @@ extension Solver {
 
 extension Solver {
     /// Callbacks triggered by an external symbol the index recorded (index mode).
-    func callbackTargets(external qn: QualifiedName, kindOfSymbol o: IndexOcc) -> [FuncInfo] {
+    func callbackTargets(external qn: QualifiedName, kindOfSymbol o: IndexOcc, from f: FuncInfo)
+        -> [FuncInfo]
+    {
         let base = QualifiedNames.baseName(of: o.name)
         let sig = QualifiedNames.signature(of: o.name)
         let labels =
@@ -136,7 +145,7 @@ extension Solver {
         var out: [FuncInfo] = []
         for k in FrameworkCallbacks.kinds(named: name, labels: labels)
         where (inStandard || k == .encoding || k == .decoding) && indexTriggers(k, name: name, owner: owner) {
-            for n in callbackTargets(k) where seen.insert(n.id).inserted { out.append(n) }
+            for n in callbackTargets(k, from: f) where seen.insert(n.id).inserted { out.append(n) }
         }
         return out
     }

@@ -15,12 +15,17 @@ final class Collector: SyntaxVisitor {
     var scopes: [(owner: Owner?, pushed: Bool)] = []
     private var accessorPushed: [Bool] = []
     let defaultPure: Bool
+    /// The file belongs to a dependency package.
+    let dependency: Bool
     /// Depth of closures, blocks and accessors: declarations inside are locals, never globals.
     private var nested = 0
     /// Expressions that are assignment targets or `inout` arguments.
     private var writes: [SyntaxIdentifier: Access] = [:]
 
-    init(path: String, tree: SourceFileSyntax, facts: ProgramFacts, defaultPure: Bool) {
+    init(
+        path: String, tree: SourceFileSyntax, facts: ProgramFacts, defaultPure: Bool, dependency: Bool = false
+    ) {
+        self.dependency = dependency
         self.path = path
         self.converter = SourceLocationConverter(fileName: path, tree: tree)
         self.facts = facts
@@ -79,7 +84,11 @@ final class Collector: SyntaxVisitor {
     override func visitPost(_ n: EnumDeclSyntax) { leave() }
     override func visit(_ n: ProtocolDeclSyntax) -> SyntaxVisitorContinueKind {
         if n.modifiers.contains(where: { ["public", "open", "package"].contains($0.name.text) }) {
-            facts.publicProtocols.insert(n.name.text)
+            if dependency {
+                facts.dependencyProtocols.insert(n.name.text)
+            } else {
+                facts.publicProtocols.insert(n.name.text)
+            }
         }
         enter(name: n.name.text, inheritance: n.inheritanceClause, isProtocol: true)
         return .visitChildren

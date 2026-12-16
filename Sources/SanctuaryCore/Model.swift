@@ -85,6 +85,9 @@ final class FuncInfo {
     var locals: Set<String> = []
     var hasBody: Bool
     var pureByConfig = false
+    /// The dependency package the declaration comes from; nil for the project's own code.
+    var package: String?
+    var isDependency: Bool { package != nil }
     /// `get`, `set`, `willSet`, `didSet` for accessor nodes.
     var accessorName: String?
     /// Static, class or global stored property: its initialiser runs on first read, not at construction.
@@ -172,6 +175,10 @@ struct ProgramFacts {
     var mutableVarLocs: [SourceLoc] = []
     /// Protocols declared `public`, `open` or `package`: conformances outside the analysed files may exist.
     var publicProtocols: Set<String> = []
+    /// Protocols declared `public`, `open` or `package` in dependency packages. With `dependencies: all` every
+    /// module of the build is analysed, so their conformances are all known (closed world); otherwise they are
+    /// open like the above.
+    var dependencyProtocols: Set<String> = []
     /// Names of `typealias X = (...) -> ...`.
     var funcAliases: Set<String> = []
     /// Clauses of `#if` blocks. The compiler sees one branch; the index has nothing for the others.

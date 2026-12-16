@@ -2,13 +2,18 @@ import Foundation
 import SwiftParser
 import SwiftParserDiagnostics
 import SwiftSyntax
+import os
 
 public struct SourceInput: Sendable {
     public var path: String
     public var text: String
-    public init(path: String, text: String) {
+    /// The dependency package this file belongs to; nil for the project's own files. Dependency functions are
+    /// call-graph nodes with inferred effects, but are never checked or reported.
+    public var package: String?
+    public init(path: String, text: String, package: String? = nil) {
         self.path = path
         self.text = text
+        self.package = package
     }
 }
 
@@ -86,6 +91,8 @@ public struct FunctionReport: Sendable, Codable {
     public var declaredBy: String?
     public var inferred: [String]
     public var violations: [Violation]
+    /// The dependency package the function comes from; nil for the project's own functions.
+    public var package: String?
 }
 
 /// One trusted fact the verdict depends on: an `unchecked:` function, an `assume:` entry or a catalog entry.
@@ -110,6 +117,9 @@ public struct TrustReport: Sendable, Codable {
     public var catalogEntries: [Config.CatalogEntry]
     public var userEffects: [String: [String]]
     public var unknownCallees: [String: Int]
+    /// Unknown callee sites inside dependency functions, apart because only the project's annotated functions
+    /// are checked.
+    public var dependencyUnknownCallees: [String: Int] = [:]
     /// Built-in qualified entries with their reasons (the shipped catalog beyond bare names).
     public var builtinEntries: [Config.CatalogEntry] = Catalog.documented
     /// Every assumption in the run: `unchecked` functions, `assume` and project `catalog` entries.
@@ -129,18 +139,44 @@ public struct Report: Sendable, Codable {
 }
 
 public enum Analyzer {
+    /// Files parsed at once. Trees are dropped after their collector has run, so this bounds memory.
+    private static let parseChunk = 96
+    private static let parallelParseMinimum = 48
+
+    /// Parses `inputs` on all cores, in input order.
+    private static func parseAll(_ inputs: [SourceInput]) -> [SourceFileSyntax] {
+        // Small runs (the unit tests, which already run in parallel) parse in place.
+        if inputs.count < parallelParseMinimum { return inputs.map { Parser.parse(source: $0.text) } }
+        let slots = OSAllocatedUnfairLock(
+            initialState: [SourceFileSyntax?](repeating: nil, count: inputs.count))
+        DispatchQueue.concurrentPerform(iterations: inputs.count) { i in
+            let tree = Parser.parse(source: inputs[i].text)
+            slots.withLock { $0[i] = tree }
+        }
+        return slots.withLock { $0.compactMap { $0 } }
+    }
+
     public static func analyze(
         _ inputs: [SourceInput], config: Config = Config(), index: IndexHandle? = nil
     ) -> Report {
         var facts = ProgramFacts()
         var parseErrors: [Diagnostic] = []
-        for input in inputs {
-            let tree = Parser.parse(source: input.text)
-            parseErrors += parseDiagnostics(tree, path: input.path)
-            let pure = config.defaultPure.contains { globMatches($0, input.path) }
-            let c = Collector(path: input.path, tree: tree, facts: facts, defaultPure: pure)
-            c.walk(tree)
-            facts = c.facts
+        for chunk in stride(from: 0, to: inputs.count, by: parseChunk) {
+            let batch = Array(inputs[chunk..<min(chunk + parseChunk, inputs.count)])
+            let trees = parseAll(batch)
+            for (input, tree) in zip(batch, trees) {
+                if input.package == nil { parseErrors += parseDiagnostics(tree, path: input.path) }
+                let pure = input.package == nil && config.defaultPure.contains { globMatches($0, input.path) }
+                let first = facts.funcs.count
+                let c = Collector(
+                    path: input.path, tree: tree, facts: facts, defaultPure: pure,
+                    dependency: input.package != nil)
+                // The collector owns the only reference, so its appends do not copy the whole fact table.
+                facts = ProgramFacts()
+                c.walk(tree)
+                facts = c.facts
+                if let pkg = input.package { for f in facts.funcs[first...] { f.package = pkg } }
+            }
         }
         var report = Solver(facts: facts, config: config, index: index?.data).run()
         report.parseErrors = parseErrors

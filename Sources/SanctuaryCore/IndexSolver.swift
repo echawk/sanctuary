@@ -16,7 +16,7 @@ struct IndexState {
     /// Nodes whose definition the index recorded.
     var matched: Set<Int> = []
     /// `#if` clauses with no occurrence in the store: branches the compiler did not build.
-    var inactive: [SourceRegion] = []
+    var inactive: [String: [SourceRegion]] = [:]
     /// Nodes the index has no definition for, by qualified name: the twin in another `#if` branch of a node
     /// a call resolved to.
     var twins: [String: [FuncInfo]] = [:]
@@ -27,6 +27,13 @@ struct IndexState {
     /// External-looking USRs that are members of source types: the compiler synthesised them
     /// (`rawValue`, `allCases`, memberwise and Codable members).
     var synthesized: Set<String> = []
+}
+
+/// What a resolved external callee is: unknown, or where its `.unknown` comes from, and its USR.
+struct Callee {
+    var unknown: Bool
+    var origin: String?
+    var usr: String
 }
 
 /// Type-resolved call resolution. Every call and reference occurrence inside a body is attributed to its
@@ -57,11 +64,15 @@ extension Solver {
                     indexState.occurrencesUnattributed += 1
                     continue
                 }
-                for f in fs where f.hasBody { add(o, use, at: key, in: f, ix) }
+                for f in fs where f.hasBody {
+                    enter(f)
+                    add(o, use, at: key, in: f, ix)
+                }
             }
         }
         for f in facts.funcs where f.hasBody && isIndexed(f) {
-            indexState.functionsIndexed += 1
+            enter(f)
+            if !f.isDependency { indexState.functionsIndexed += 1 }
             addConstructionEdge(f)
             collectFunctionValueCalls(f, ix)
             collectInactive(f)
@@ -92,7 +103,7 @@ extension Solver {
         indexState.synthesized = Set(
             external.keys.filter { u in typeUSRs.contains { u != $0 && u.hasPrefix($0) } })
         for u in indexState.synthesized { external[u] = nil }
-        indexState.names = QualifiedNames.resolve(external, scratch: ix.scratch)
+        indexState.names = QualifiedNames.resolve(external, scratch: ix.scratch, cModules: ix.cModules)
     }
 
     // MARK: preparation
@@ -193,7 +204,7 @@ extension Solver {
             nodes(for: o, use, in: f, ix, projected: projected), at: loc, nameBased: false)
         var (targets, effects) = (dispatched.targets, dispatched.effects)
         targets += twins(of: targets)
-        targets += sourceIteratorNexts(for: o, at: key, ix)
+        targets += sourceIteratorNexts(for: o, at: key, ix, from: f)
         if o.kind == .constructor, ix.definitions[o.usr] != nil, targets.isEmpty,
             let t = ix.parentOf[o.usr].flatMap({ ix.names[$0] })
         {
@@ -208,24 +219,24 @@ extension Solver {
             } else if targets.isEmpty, effects.isEmpty {
                 effects.append("unknown")
                 unknown = true
-                unknownCounts[display, default: 0] += 1
+                countUnknown(display, in: f)
             }
-            targets += callbackTargets(external: qn, kindOfSymbol: o)
+            targets += callbackTargets(external: qn, kindOfSymbol: o, from: f)
         }
-        addCallEffects(effects, site, unknown: unknown, origin: dispatched.origin, in: f)
+        addCallEffects(
+            effects, site, callee: Callee(unknown: unknown, origin: dispatched.origin, usr: o.usr), in: f)
         addEdge(f, site, targets)
     }
 
     /// Records the intrinsic effects of one resolved callee. A `.unknown` is an unknown callee only when
     /// `unknown` is set; otherwise it carries the origin the dispatch gave.
     private func addCallEffects(
-        _ effects: [EffectName], _ site: CallSite, unknown: Bool, origin: String?,
-        in f: FuncInfo
+        _ effects: [EffectName], _ site: CallSite, callee: Callee, in f: FuncInfo
     ) {
         for e in effects {
             let w = Witness(
-                site: site, via: nil, leaf: site.display, unknown: unknown && e == "unknown",
-                origin: unknown ? nil : origin)
+                site: site, via: nil, leaf: site.display, unknown: callee.unknown && e == "unknown",
+                origin: callee.unknown ? nil : callee.origin, usr: callee.usr)
             addIntrinsic(f, e, w)
         }
     }
@@ -236,10 +247,16 @@ extension Solver {
         for o: IndexOcc, _ use: Use, in f: FuncInfo, _ ix: IndexData, projected: Bool
     ) -> [FuncInfo] {
         let family = o.kind == .constructor ? [o.usr] : ix.withOverriders(o.usr)
+        // A requirement the analysed sources do not declare (`Equatable.==`, `CustomStringConvertible.description`)
+        // is implemented by types in every package. Only the caller's own package is searched, as for callbacks
+        // (`callbackTargets(_:from:)`).
+        let external = ix.definitions[o.usr] == nil
         var seen: Set<Int> = []
         var out: [FuncInfo] = []
         func take(_ list: [FuncInfo]) {
-            for n in list where seen.insert(n.id).inserted { out.append(n) }
+            for n in list where (!external || n.package == f.package) && seen.insert(n.id).inserted {
+                out.append(n)
+            }
         }
         switch use {
         case .call:
@@ -294,7 +311,7 @@ extension Solver {
                 occs.isEmpty
                 || occs.contains { ($0.kind == .parameter || $0.isStorageLike) && $0.roles.contains(.read) }
             guard valueCall else { continue }
-            unknownCounts[site.display, default: 0] += 1
+            countUnknown(site.display, in: owner)
             addIntrinsic(owner, "unknown", Witness(site: site, via: nil, leaf: site.display, unknown: true))
         }
     }
@@ -327,12 +344,14 @@ extension Solver {
             let lo = r.start.line * 100_000 + r.start.column
             let hi = r.end.line * 100_000 + r.end.column
             if !(byFile[r.file] ?? []).contains(where: { $0 >= lo && $0 <= hi }) {
-                indexState.inactive.append(r)
+                indexState.inactive[r.file, default: []].append(r)
             }
         }
     }
 
-    func isInactive(_ l: SourceLoc) -> Bool { indexState.inactive.contains { $0.contains(l) } }
+    func isInactive(_ l: SourceLoc) -> Bool {
+        indexState.inactive[l.file]?.contains { $0.contains(l) } ?? false
+    }
 
     /// Sites in a branch the compiler did not build are resolved by name, as in syntactic mode.
     func collectInactive(_ f: FuncInfo) {

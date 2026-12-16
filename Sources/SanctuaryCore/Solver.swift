@@ -9,6 +9,8 @@ struct Witness {
     var origin: String?
     /// A property or global read or write, not a call: its violation is worded as an access.
     var access = false
+    /// The index USR of the callee, when the effect comes from an external symbol (an `assume:` entry may name it).
+    var usr: String?
 }
 
 /// Builds the call graph from collected facts, infers effects to a fixpoint and checks declarations.
@@ -27,8 +29,10 @@ final class Solver {
     /// Call sites already warned about for an unannotated requirement of a public protocol.
     var dispatchWarnings: Set<String> = []
     /// Source implementations that framework code calls back, per trigger (see FrameworkCallbacks).
-    var callbackCache: [CallbackKind: [FuncInfo]] = [:]
+    var callbackCache: [CallbackKind: [String?: [FuncInfo]]] = [:]
+    /// Unknown callee sites in the project's own functions, and (separately) in dependency functions.
     var unknownCounts: [String: Int] = [:]
+    var dependencyUnknownCounts: [String: Int] = [:]
     var intrinsic: [Int: [(EffectName, Witness)]] = [:]
     var edges: [Int: [(CallSite, [FuncInfo])]] = [:]
     var eff: [Int: Set<EffectName>] = [:]
@@ -36,6 +40,8 @@ final class Solver {
     /// Index-store facts; nil for the purely syntactic analysis.
     var indexData: IndexData?
     var indexState = IndexState()
+    var nameScopes: [String?: NameScope] = [:]
+    var currentPackage: String?
 
     init(facts: ProgramFacts, config: Config, index: IndexData? = nil) {
         self.facts = facts
@@ -53,7 +59,11 @@ final class Solver {
         checkAnnotations()
         if let ix = indexData { collectIndexed(ix) }
         addBuilderEdges()
-        for f in facts.funcs where f.hasBody && !isIndexed(f) { collect(f) }
+        for f in facts.funcs where f.hasBody && !isIndexed(f) {
+            enter(f)
+            collect(f)
+        }
+        load(nil)
         solve()
         return report()
     }
@@ -64,22 +74,55 @@ final class Solver {
             && (indexState.matched.contains(f.id) || f.parent != nil)
     }
 
+    /// Name-based lookups are per package: a function is only matched by name against the declarations of its own
+    /// package (the project is one), so common names such as `==`, `next` or `init` do not join unrelated packages.
+    struct NameScope {
+        var byName: [String: [FuncInfo]] = [:]
+        var props: [String: [FuncInfo]] = [:]
+        var implicit: [String: [FuncInfo]] = [:]
+    }
+
     func index() {
+        var scopes: [String?: NameScope] = [:]
         for f in facts.funcs {
+            let pkg = f.package
             if f.kind.isAccessor {
-                props[f.name, default: []].append(f)
+                scopes[pkg, default: NameScope()].props[f.name, default: []].append(f)
             } else if f.kind == .deinitializer {
-                implicit[f.typeName ?? "", default: []].append(f)
+                scopes[pkg, default: NameScope()].implicit[f.typeName ?? "", default: []].append(f)
             } else {
-                byName[f.name, default: []].append(f)
+                scopes[pkg, default: NameScope()].byName[f.name, default: []].append(f)
             }
-            if f.kind == .propertyInit, !f.runsOnRead { implicit[f.typeName ?? "", default: []].append(f) }
+            if f.kind == .propertyInit, !f.runsOnRead {
+                scopes[pkg, default: NameScope()].implicit[f.typeName ?? "", default: []].append(f)
+            }
         }
-        addWrapperInitialisers()
+        nameScopes = scopes
+        nameScopes[nil, default: NameScope()] = nameScopes[nil] ?? NameScope()
+        for pkg in Array(nameScopes.keys) {
+            load(pkg)
+            addWrapperInitialisers()
+            nameScopes[pkg] = NameScope(byName: byName, props: props, implicit: implicit)
+        }
+        load(nil)
+    }
+
+    /// Makes `package`'s name tables the ones the lookups use.
+    func load(_ package: String?) {
+        let s = nameScopes[package] ?? NameScope()
+        byName = s.byName
+        props = s.props
+        implicit = s.implicit
+        currentPackage = package
+    }
+
+    /// Switches the name tables to those of `f`'s package, when they are not already.
+    func enter(_ f: FuncInfo) {
+        if f.package != currentPackage { load(f.package) }
     }
 
     private func checkAnnotations() {
-        for f in facts.funcs {
+        for f in facts.funcs where !f.isDependency {
             for (l, m) in f.annotationErrors {
                 diagnostics.append(.init(loc: l, severity: .error, message: m, group: .invalidAnnotation))
             }
@@ -106,6 +149,14 @@ final class Solver {
         intrinsic[f.id, default: []].append((effect, w))
     }
 
+    func countUnknown(_ display: String, in f: FuncInfo) {
+        if f.isDependency {
+            dependencyUnknownCounts[display, default: 0] += 1
+        } else {
+            unknownCounts[display, default: 0] += 1
+        }
+    }
+
     func collect(_ f: FuncInfo) {
         for site in f.calls { collectCall(site, in: f) }
         for ref in f.propRefs { collectProperty(ref, in: f) }
@@ -117,7 +168,7 @@ final class Solver {
     func collectCall(_ site: CallSite, in f: FuncInfo) {
         let resolved = resolve(site, in: f)
         let unknown = resolved.unknown
-        if unknown { unknownCounts[site.display, default: 0] += 1 }
+        if unknown { countUnknown(site.display, in: f) }
         for e in resolved.effects {
             addIntrinsic(
                 f, e,
@@ -136,7 +187,7 @@ final class Solver {
         let base = ref.name.hasPrefix("$") ? String(ref.name.dropFirst()) : ref.name
         let named = facts.wrappedProps.filter { $0.name == base && wrapperOwnerMatches($0, ref, in: f) }
         addUnknownWrapper(unknownWrapperAttributes(named), name: ref.name, at: ref.loc, in: f)
-        if ref.name == "subscript" { targets += callbackTargets(.hashing) }
+        if ref.name == "subscript" { targets += callbackTargets(.hashing, from: f) }
         addEdge(f, site, targets)
     }
 
@@ -237,7 +288,7 @@ final class Solver {
 
     private func violations(of f: FuncInfo, inferred: [EffectName]) -> [(Violation, Diagnostic)] {
         // An unchecked body is an assumption the user owns (`unchecked:`): its body is not judged.
-        if f.unchecked != nil { return [] }
+        if f.unchecked != nil || f.isDependency { return [] }
         var bounds: [(label: String, set: Set<EffectName>)] = []
         if let d = f.declared { bounds.append((f.pureByConfig ? "pure by config" : "declared", d)) }
         for r in requirements(for: f) {
@@ -324,7 +375,7 @@ final class Solver {
         while let w = wit[cur.id]?[e] {
             leafLoc = w.site.loc
             guard let g = w.via else {
-                if let a = assumption(matching: w.leaf) {
+                if let a = assumption(matching: w.leaf, usr: w.usr) {
                     notes.append(assumptionNote(a.name, a.reason, at: leafLoc))
                 }
                 break
@@ -349,7 +400,8 @@ final class Solver {
     // MARK: require_annotations
 
     private func needsAnnotation(_ f: FuncInfo) -> Bool {
-        guard f.hasBody, config.effectiveRequireAnnotations.contains(where: { globMatches($0, f.loc.file) })
+        guard f.hasBody, !f.isDependency,
+            config.effectiveRequireAnnotations.contains(where: { globMatches($0, f.loc.file) })
         else {
             return false
         }
@@ -408,22 +460,30 @@ final class Solver {
                 FunctionReport(
                     name: f.qualifiedName, loc: f.loc, declared: f.declared.map { $0.sorted() },
                     declaredBy: f.declared == nil ? nil : (f.pureByConfig ? "config" : "annotation"),
-                    inferred: inferred, violations: found.map { $0.0 }))
+                    inferred: inferred, violations: found.map { $0.0 }, package: f.package))
         }
         diagnostics += missingAnnotations()
+        let dependencyFiles = Set(facts.funcs.filter(\.isDependency).map(\.loc.file))
+        if !dependencyFiles.isEmpty { diagnostics.removeAll { dependencyFiles.contains($0.loc.file) } }
         diagnostics.sort {
             ($0.loc.file, $0.loc.line, $0.loc.column) < ($1.loc.file, $1.loc.line, $1.loc.column)
         }
         var trust = TrustReport(
             catalogEntries: config.catalog, userEffects: userEffects, unknownCallees: unknownCounts)
+        trust.dependencyUnknownCallees = dependencyUnknownCounts
         trust.assumptions = assumptionList()
         trust.builtinEntryCount = Catalog.entries.count
         var r = Report(functions: reports, trust: trust, diagnostics: diagnostics, parseErrors: [])
         if indexData != nil {
             r.index = IndexSummary(
                 functionsIndexed: indexState.functionsIndexed,
-                functionsSyntactic: facts.funcs.filter { $0.hasBody && !isIndexed($0) }.count,
-                occurrencesUnattributed: indexState.occurrencesUnattributed)
+                functionsSyntactic: facts.funcs.filter { !$0.isDependency && $0.hasBody && !isIndexed($0) }
+                    .count,
+                occurrencesUnattributed: indexState.occurrencesUnattributed,
+                dependencyFunctions: facts.funcs.filter { $0.isDependency && $0.hasBody }.count,
+                dependencyFunctionsSyntactic: facts.funcs.filter {
+                    $0.isDependency && $0.hasBody && !isIndexed($0)
+                }.count)
         }
         return r
     }

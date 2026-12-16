@@ -40,6 +40,8 @@ final class IndexData {
     var typeKinds: Set<String> = []
     /// Directory for temporary files of this run.
     var scratch = ""
+    /// C symbol USR -> the Clang module that declares it (`Darwin`, `CFixture`), as the index records it.
+    var cModules: [String: String] = [:]
 
     /// Canonical form of a path, so source paths and index paths compare equal (`/var` vs `/private/var`).
     static func canonical(_ path: String) -> String {
@@ -122,7 +124,7 @@ public enum IndexStoreLocator {
     static func load(storePath: String, files: [String], scratch: String) throws -> IndexData {
         try FileManager.default.createDirectory(atPath: scratch, withIntermediateDirectories: true)
         let lib = try IndexStoreLibrary(dylibPath: try libraryPath())
-        let dbPath = scratch + "/indexdb-\(getpid())"
+        let dbPath = scratch + "/indexdb-\(getpid())-\(UUID().uuidString.prefix(8))"
         try? FileManager.default.removeItem(atPath: dbPath)
         defer { try? FileManager.default.removeItem(atPath: dbPath) }
         let db: IndexStoreDB
@@ -135,6 +137,7 @@ public enum IndexStoreLocator {
         }
         db.pollForUnitChangesAndWait(isInitialScan: true)
         let data = IndexData(db: db, files: files)
+        data.readCModules(db)
         data.scratch = scratch
         return data
     }
@@ -192,6 +195,9 @@ extension IndexOcc {
 public final class IndexHandle {
     let data: IndexData
 
+    /// The files that have at least one occurrence in the store.
+    public var filesWithOccurrences: Set<String> { Set(data.occurrences.keys.map(\.file)) }
+
     private init(data: IndexData) { self.data = data }
 
     /// Reads the occurrences of `files` (the paths later given to the analyzer) from `storePath`.
@@ -208,4 +214,29 @@ public struct IndexSummary: Sendable, Codable {
     public var functionsIndexed: Int
     public var functionsSyntactic: Int
     public var occurrencesUnattributed: Int
+    /// Functions with a body in dependency packages.
+    public var dependencyFunctions: Int = 0
+    /// Of those, the ones the build did not compile (another platform or `#if` branch), read by name.
+    public var dependencyFunctionsSyntactic: Int = 0
+}
+
+extension IndexData {
+    /// The Clang module of every C function the files reference. A C USR (`c:@F@fixture_add`) carries no
+    /// module, but the index records where the declaration is, with its module name; `assume:` entries name a
+    /// C symbol as `Module.symbol`.
+    func readCModules(_ db: IndexStoreDB) {
+        var usrs: Set<String> = []
+        for occs in occurrences.values {
+            for o in occs where o.usr.hasPrefix("c:@F@") && !o.isDefinition { usrs.insert(o.usr) }
+        }
+        for usr in usrs.sorted() {
+            for d in db.occurrences(ofUSR: usr, roles: [.declaration, .definition]) {
+                let m = d.location.moduleName
+                if !m.isEmpty {
+                    cModules[usr] = String(m.split(separator: ".").first ?? "")
+                    break
+                }
+            }
+        }
+    }
 }

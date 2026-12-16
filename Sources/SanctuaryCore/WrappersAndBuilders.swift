@@ -52,6 +52,7 @@ extension Solver {
     /// A declaration marked with a result builder runs the builder's `build*` methods when its body runs.
     func addBuilderEdges() {
         for f in facts.funcs where f.hasBody {
+            enter(f)
             for b in f.builders.sorted() where facts.builderTypes.contains(b) {
                 let site = CallSite(
                     loc: f.loc, kind: .bare, qualifier: nil, name: b, labels: nil,
@@ -108,7 +109,7 @@ extension Solver {
             let display = "@\(a) property '\(name)'"
             let site = CallSite(
                 loc: loc, kind: .member, qualifier: nil, name: name, labels: nil, display: display)
-            unknownCounts[display, default: 0] += 1
+            countUnknown(display, in: f)
             addIntrinsic(f, "unknown", Witness(site: site, via: nil, leaf: display, unknown: true))
         }
     }

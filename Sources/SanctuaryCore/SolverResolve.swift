@@ -21,7 +21,7 @@ extension Solver {
     /// any `.unknown` that is not an unknown callee.
     func resolve(_ site: CallSite, in f: FuncInfo) -> Resolution {
         if site.alwaysPure { return Resolution([], [], false, nil) }
-        if let k = site.callback { return Resolution(callbackTargets(k), [], false, nil) }
+        if let k = site.callback { return Resolution(callbackTargets(k, from: f), [], false, nil) }
         if site.labels != nil, callsClosureValue(site, in: f) { return Resolution([], [], false, nil) }
         if site.sourceOnly {
             let cands = (byName[site.name] ?? []).filter {
@@ -34,7 +34,7 @@ extension Solver {
             let cands = (byName[site.name] ?? []).filter {
                 $0.kind == .function && $0.accepts(site.labels ?? [])
             }
-            return Resolution(cands + callbackTargets(named: site.name, labels: nil), [], false, nil)
+            return Resolution(cands + callbackTargets(named: site.name, labels: nil, from: f), [], false, nil)
         }
         let isTypeCall = site.kind == .bare && site.name.first?.isUppercase == true
         var (targets, matched) = candidates(site, in: f, isTypeCall: isTypeCall)
@@ -42,7 +42,7 @@ extension Solver {
         // Calls through protocol requirements: see ProtocolDispatch.swift.
         let dispatched = dispatchThroughRequirements(targets, at: site.loc, nameBased: true)
         targets = dispatched.targets
-        targets += callbackTargets(named: site.name, labels: site.labels)
+        targets += callbackTargets(named: site.name, labels: site.labels, from: f)
         var effects = dispatched.effects
         let hit = catalogHit(site, isTypeCall: isTypeCall)
         if let hit, !(site.kind == .bare && matched && !isTypeCall) { effects.append(contentsOf: hit) }

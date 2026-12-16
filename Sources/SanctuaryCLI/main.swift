@@ -6,6 +6,8 @@ let usage = """
                            [--baseline file [--update-baseline]]
                            [--index-store dir | --build package [--target name]]
                            [-Werror group] [-Wwarning group] [-warnings-as-errors] [-suppress-warnings]
+                           [--timings]
+                           [--dependencies all|none|name,name] [--build-root dir]
                            [-strict-effects=minimal|targeted|complete]
                            <paths...>
       sanctuary assumptions [--config f] [index options] [--all] <paths...>
@@ -15,6 +17,9 @@ let usage = """
                           (<paths...> defaults to <package>/Sources)
       --target name       with --build: build only that target
       --scratch dir       writable directory for temporary files (default: next to the index store)
+      --dependencies sel  with an index: infer effects from the sources of the dependency packages (all, none, or
+                          package names separated by commas; default: none, or `dependencies:` in the config)
+      --build-root dir    SwiftPM scratch folder with workspace-state.json (default: found above the index store)
       --baseline file     fail only on violations that the file does not list
       --update-baseline   rewrite the baseline from the current violations and exit 0
       -Werror group       make the warnings of a diagnostic group errors (repeatable)
@@ -34,6 +39,10 @@ struct Options {
     var buildPackage: String?
     var target: String?
     var scratch: String?
+    var dependencyFlag: String?
+    var dependencies: DependencySelection? { dependencyFlag.map(DependencySelection.init(flag:)) }
+    var buildRoot: String?
+    var timings = false
     var updateBaseline = false
     var printReport = false
     var listAll = false
@@ -65,15 +74,27 @@ func diagnosticFlag(_ args: [String], at i: Int) -> (flags: [String], next: Int)
     }
 }
 
+/// Options that take a value, and the switches, by spelling.
+extension Options {
+    static var valued: [String: WritableKeyPath<Options, String?>] {
+        [
+            "--config": \.configPath, "--json": \.jsonPath, "--baseline": \.baselinePath,
+            "--index-store": \.indexStore, "--build": \.buildPackage, "--target": \.target,
+            "--scratch": \.scratch, "--build-root": \.buildRoot, "--dependencies": \.dependencyFlag,
+        ]
+    }
+
+    static var switches: [String: WritableKeyPath<Options, Bool>] {
+        [
+            "--report": \.printReport, "--timings": \.timings, "--update-baseline": \.updateBaseline,
+            "--all": \.listAll,
+        ]
+    }
+}
+
 func parseOptions(_ args: [String]) -> Options {
-    let valued: [String: WritableKeyPath<Options, String?>] = [
-        "--config": \.configPath, "--json": \.jsonPath, "--baseline": \.baselinePath,
-        "--index-store": \.indexStore, "--build": \.buildPackage, "--target": \.target,
-        "--scratch": \.scratch,
-    ]
-    let flags: [String: WritableKeyPath<Options, Bool>] = [
-        "--report": \.printReport, "--update-baseline": \.updateBaseline, "--all": \.listAll,
-    ]
+    let valued = Options.valued
+    let flags = Options.switches
     var options = Options()
     var i = 0
     while i < args.count {
@@ -152,7 +173,7 @@ func loadInputs(_ options: Options) throws -> (Config, [SourceInput]) {
 }
 
 func printFunctions(_ report: Report) {
-    for f in report.functions where f.inferred.isEmpty == false || f.declared != nil {
+    for f in report.functions where f.package == nil && (f.inferred.isEmpty == false || f.declared != nil) {
         let declared =
             f.declared.map { $0.isEmpty ? "@Pure" : "@Effects(\($0.joined(separator: ", ")))" } ?? "-"
         let inferred = f.inferred.joined(separator: ", ")
@@ -202,16 +223,43 @@ func dumpIndex(_ args: [String]) -> Never {
     } catch { fail("sanctuary: \(error)") }
 }
 
+func note(_ s: String) { FileHandle.standardError.write(Data(("sanctuary: " + s + "\n").utf8)) }
+
+func seconds(since t: Date) -> String { String(format: "%.1f", Date().timeIntervalSince(t)) }
+
+/// The SwiftPM scratch folder that holds the dependencies: `--build-root`, else the one above the index store.
+func buildRoot(_ options: Options, store: String) throws -> String {
+    if let r = options.buildRoot { return absolute(r) }
+    if let r = DependencySources.buildRoot(forStore: store) { return r }
+    fail("sanctuary: no workspace-state.json above \(store); pass --build-root <SwiftPM scratch folder>")
+}
+
 /// Runs the analysis, with type facts when an index store was given or built.
 func analyze(_ options: Options) throws -> Report {
-    let (config, inputs) = try loadInputs(options)
+    let t0 = Date()
+    var (config, inputs) = try loadInputs(options)
+    if let d = options.dependencies { config.dependencies = d }
     let severities = try DiagnosticOptions.make(config: config, flags: options.diagnosticFlags)
     var handle: IndexHandle?
     if let store = try indexStorePath(options) {
         let scratch = absolute(options.scratch ?? store + "/../sanctuary-scratch")
-        handle = try IndexHandle.load(storePath: store, files: inputs.map(\.path), scratch: scratch)
+        if config.dependencies == .none {
+            handle = try IndexHandle.load(storePath: store, files: inputs.map(\.path), scratch: scratch)
+        } else {
+            let root = try buildRoot(options, store: store)
+            let deps = try DependencySources.load(
+                selection: config.dependencies, buildRoot: root, store: store, scratch: scratch,
+                projectFiles: inputs.map(\.path))
+            handle = deps.handle
+            inputs += deps.inputs
+        }
+    } else if config.dependencies != .none {
+        fail("sanctuary: --dependencies needs an index (--index-store or --build)")
     }
+    let t1 = Date()
+    if options.timings { note("loaded index and \(inputs.count) files in \(seconds(since: t0)) s") }
     var report = Analyzer.analyze(inputs, config: config, index: handle)
+    if options.timings { note("analysed in \(seconds(since: t1)) s") }
     report.diagnostics = DiagnosticOptions.apply(severities, to: report.diagnostics)
     return report
 }
@@ -223,11 +271,19 @@ func printSummary(_ report: Report) {
             "sanctuary: index mode: \(ix.functionsIndexed) functions resolved by USR, "
                 + "\(ix.functionsSyntactic) syntactically (file not in the index), "
                 + "\(unknown) unknown callee sites in \(report.trust.unknownCallees.count) APIs")
+        if ix.dependencyFunctions > 0 {
+            let sites = report.trust.dependencyUnknownCallees.values.reduce(0, +)
+            print(
+                "sanctuary: dependencies: \(ix.dependencyFunctions) functions inferred "
+                    + "(\(ix.dependencyFunctionsSyntactic) read by name: not compiled here), "
+                    + "\(sites) unknown callee sites in \(report.trust.dependencyUnknownCallees.count) APIs")
+        }
     }
-    let checked = report.functions.filter { $0.declared != nil }.count
+    let own = report.functions.filter { $0.package == nil }
+    let checked = own.filter { $0.declared != nil }.count
     let warnings = report.diagnostics.filter { $0.severity == .warning }.count
     print(
-        "sanctuary: \(report.functions.count) functions, \(checked) checked, "
+        "sanctuary: \(own.count) functions, \(checked) checked, "
             + "\(report.violationCount) violations, \(warnings) warnings, "
             + "\(report.parseErrors.count) parse errors")
 }

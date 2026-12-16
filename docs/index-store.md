@@ -126,3 +126,68 @@ Resolves by base name and labels; unions all candidates. Misses a property read 
 framework API (`fm.currentDirectoryPath`) and a framework call hidden behind a source method with
 the same name and labels (`handle.write(data)` with an unrelated `Cache.write(_:)`); both are caught in
 index mode (`UnsoundnessProbes`). Function values (`let f = Date.init; f()`) are `.io`, not their effect.
+
+## Dependencies
+
+SwiftPM builds dependencies from source, so their symbols are in the same index store as the project's, and
+their sources are on disk. `--dependencies all|none|<names>` (or `dependencies:` in `.sanctuary.yml`; the flag
+wins; default `none`) analyses them too, so a call into PostgresNIO, swift-nio or Hummingbird resolves to
+source and gets inferred effects instead of a catalog entry or `.unknown`.
+
+- **Where the sources come from.** `workspace-state.json` of the SwiftPM scratch folder (`<package>/.build`, or the
+  nearest folder above the index store that has one; `--build-root` names it). It lists every resolved package:
+  a remote one lives in `checkouts/<name>` with its git revision, a package at a local path is used in place.
+  Only files the build compiled are analysed (the index has occurrences for them); tests, examples and the
+  platform-specific files the build skipped are not. A name that matches no package is an error.
+- **What a dependency function is.** A graph node with inferred effects. It is never checked: no violation, no
+  `MissingEffectAnnotation`, no `default_pure` and no dispatch warning is reported at a location in a dependency
+  file, and `--report` lists only the project's functions (the JSON report has every function, with `package`
+  set for dependencies). Only the project's own annotated functions are checked.
+- **Annotations in a dependency** are honoured as declared contracts: a callee declared `@Effects(.db)` is `.db`
+  to its callers whatever its body does (as for the project's own functions), and `unchecked:` shows in the
+  trust report. A dependency's `.sanctuary.yml` is not read yet.
+- **Name-based facts are per package.** A project function is matched by name only against the project, a
+  dependency function only against its own package, so `==`, `next`, `init` and `description` of unrelated
+  packages never join. The same holds for the callback unions (see below).
+- **Protocols declared in a dependency are closed world under `all`.** With every module of the build analysed, the
+  conformances of a public protocol that a dependency declares are all known, so a call through its unannotated
+  requirement is the union of the implementations (and `.unknown` only when there is none) and raises no
+  `UnannotatedProtocolRequirement` warning. With a list of packages, such a protocol is open as before.
+  A public protocol of the project stays open.
+
+### The boundary
+
+What has no Swift source is the boundary, and it stays in the catalog or `.unknown`:
+
+1. The toolchain: the standard library, `_Concurrency`, Foundation, Dispatch, Synchronization, `os`.
+2. C and FFI. A call to a C function (a `c:` USR) with no entry is `.unknown`, and the leaf of the effect path
+   names it with its Clang module (`CFixture.fixture_add(_:_:)`). The module is read from the declaration
+   occurrence in the index, so `assume:` works on a real C symbol: `CFixture.fixture_add`, `CFixture.fixture_*`
+   or the USR `c:@F@fixture_add`. Reading C data (a struct field, an enumerator, an object-like macro such as
+   `AF_INET`) and building an imported C struct (`__C.stat.init()`) run no code and are pure.
+3. System calls. libc ships with the platform, so `socket`, `connect`, `read`, `write`, `epoll_*`, `kevent`,
+   `open`, `close`, `getaddrinfo`, `clock_gettime`, `arc4random` and some 270 more are in the built-in catalog
+   with a reason (`Catalog.libcDocumented`, listed by `sanctuary assumptions --all`): `net` for sockets, `io`
+   for descriptor and polling calls (the descriptor may be a file or a socket), `fs`, `clock`, `random`, `env`,
+   `log`, `unsafe`, and pure for locking and conversions.
+
+The core catalog no longer lists PostgresNIO, SQLKit, sqlite-kit, NIO bootstraps, AsyncHTTPClient, swift-log or
+Hummingbird. Without `--dependencies` those libraries are `.unknown`; the project may list them under `catalog:`
+or `assume:`.
+
+### Callback unions are scoped to a package
+
+`sorted()`, `Set.insert`, string interpolation and `JSONEncoder` call back into source (`<`, `hash(into:)`,
+`description`, `encode(to:)`), and the same holds for a call through a toolchain protocol (`Equatable.==`). The
+callee is the union of every implementation, which was fine for one project and is not for 30 packages (every
+interpolation would call every `description` of every dependency). A call from package P reaches the
+implementations in P only, the project being one package. A project call that makes a library call a
+dependency type's implementation (a project `Set<SomeNIOType>`) is therefore not seen.
+
+### Cost
+
+On `server/` (6.4k project functions, 26k dependency functions in 2.3k files) with a release build of the tool:
+index open 7 s, analysis 7 s, about 14 s and 870 MB in all (5 s and 310 MB without dependencies). A debug build is
+about 4 times slower (63 s). Files are parsed on all cores, in chunks. There is no summary cache: it would have
+to analyse the dependencies without the project, and so lose the calls from dependency code into project
+conformances, which a full run sees.

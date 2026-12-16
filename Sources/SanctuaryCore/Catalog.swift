@@ -123,18 +123,8 @@ public enum Catalog {
 
         // net
         d["URLSession.*"] = ["net"]
-        d["HTTPClient.*"] = ["net"]
-        d["ClientBootstrap.*"] = ["net"]
-        d["ServerBootstrap.*"] = ["net"]
         d["URLConnection.*"] = ["net"]
         for m in ["data(from:)", "data(for:)", "dataTask", "upload", "download"] { d[".\(m)"] = ["net"] }
-
-        // db
-        for t in [
-            "PostgresConnection", "PostgresClient", "SQLiteConnection", "SQLDatabase", "SQLiteDatabase",
-        ] {
-            d["\(t).*"] = ["db"]
-        }
 
         // env
         d["ProcessInfo.*"] = ["env"]
@@ -149,7 +139,6 @@ public enum Catalog {
 
         // log
         for b in ["print", "debugPrint", "dump", "NSLog", "os_log"] { d[b] = ["log"] }
-        d["Logger.*"] = ["log"]
         for m in ["trace", "debug", "info", "notice", "warning", "critical"] { d[".\(m)"] = ["log"] }
         d["FileHandle.standardError"] = ["log"]
 
@@ -298,6 +287,7 @@ extension Catalog {
         guard !q.components.isEmpty else { return nil }
         let k = keys(for: q, extra: extra)
         if let v = projectOrBuiltin(q, k, extra: extra) { return v }
+        if isCValue(usr: usr, qualified: q) { return [] }
         return q.components.dropLast().contains(where: pureOwners.contains) ? [] : nil
     }
 
@@ -321,7 +311,29 @@ extension Catalog {
 extension Catalog {
     /// Built-in entries keyed by qualified name, each with the reason it is trusted. They are merged into
     /// `entries` and listed by `sanctuary check --json` next to the project's own catalog.
-    public static let documented: [Config.CatalogEntry] = [
+    public static let documented: [Config.CatalogEntry] = documentedCore + libcDocumented + foundationDecimal
+
+    private static let documentedCore: [Config.CatalogEntry] = [
+        .init(
+            symbol: "CryptoKit.*", effects: [],
+            reason:
+                "Apple's CryptoKit has no source: hashing, HMAC, signing and key conversion are computations on values "
+                + "(swift-crypto's `Crypto` is a re-export of it on Darwin); the random initialisers are listed apart"
+        ),
+        .init(
+            symbol: "CryptoKit.SymmetricKey.init(size:)", effects: ["random"],
+            reason: "generates a random key"),
+        .init(
+            symbol: "CryptoKit.AES.GCM.Nonce.init()", effects: ["random"], reason: "generates a random nonce"),
+        .init(
+            symbol: "CryptoKit.ChaChaPoly.Nonce.init()", effects: ["random"],
+            reason: "generates a random nonce"),
+        .init(
+            symbol: "Foundation.DecimalNumber.*", effects: [], reason: "Decimal arithmetic on values"),
+        .init(
+            symbol: "os.Logger.*", effects: ["log"],
+            reason:
+                "os.Logger writes to the unified log (toolchain); swift-log's Logger is analysed from source"),
         .init(
             symbol: "Swift.Task.sleep", effects: ["clock"],
             reason: "suspends for a duration or until a deadline: it waits on a clock"),
@@ -354,20 +366,6 @@ extension Catalog {
         .init(
             symbol: "_Concurrency.*", effects: [],
             reason: "free functions such as withTaskGroup and withCheckedContinuation only run their closure"),
-        .init(
-            symbol: "PostgresNIO.PostgresQuery.*", effects: [],
-            reason: "building a query value (SQL text and bindings); running it is a PostgresConnection call"),
-        .init(symbol: "PostgresNIO.PostgresBindings.*", effects: [], reason: "query bindings are values"),
-        .init(symbol: "PostgresNIO.PostgresRow.*", effects: [], reason: "decoding an already fetched row"),
-        .init(symbol: "PostgresNIO.PostgresCell.*", effects: [], reason: "decoding an already fetched cell"),
-        .init(symbol: "PostgresNIO.PostgresDataType.*", effects: [], reason: "type tags are values"),
-        .init(symbol: "PostgresNIO.PSQLError.*", effects: [], reason: "error values carry data only"),
-        .init(
-            symbol: "PostgresNIO.PostgresRowSequence.*", effects: ["db"],
-            reason: "iterating the sequence reads rows from the server"),
-        .init(symbol: "SQLKit.SQLQueryString.*", effects: [], reason: "building a query value"),
-        .init(symbol: "SQLKit.SQLRaw.*", effects: [], reason: "a raw SQL fragment is a value"),
-        .init(symbol: "SQLKit.SQLRow.*", effects: [], reason: "decoding an already fetched row"),
         .init(
             symbol: "Synchronization.Mutex.*", effects: [],
             reason: "locking is synchronisation, not an observable effect"),

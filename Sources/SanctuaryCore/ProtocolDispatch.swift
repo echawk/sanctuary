@@ -42,7 +42,9 @@ extension Solver {
     }
 
     func isOpenProtocol(_ name: String?) -> Bool {
-        name.map { facts.publicProtocols.contains($0) } ?? false
+        guard let name else { return false }
+        if facts.publicProtocols.contains(name) { return true }
+        return config.dependencies != .all && facts.dependencyProtocols.contains(name)
     }
 
     /// Whether `f` is a conformance's method or a protocol-extension default of `requirement`'s protocol.
@@ -82,7 +84,8 @@ extension Solver {
     /// `AsyncIteratorProtocol.next(isolation:)`, which calls the iterator's own `next()`, and nothing links
     /// the two. When the same `for await` also calls a source `makeAsyncIterator()`, the iterator is a
     /// source type, so every source `next()` of an `AsyncIteratorProtocol` conformance is a possible callee.
-    func sourceIteratorNexts(for o: IndexOcc, at key: LocKey, _ ix: IndexData) -> [FuncInfo] {
+    func sourceIteratorNexts(for o: IndexOcc, at key: LocKey, _ ix: IndexData, from f: FuncInfo) -> [FuncInfo]
+    {
         guard o.name == "next(isolation:)",
             indexState.names[o.usr]?.components.contains("AsyncIteratorProtocol") == true
         else { return [] }
@@ -91,7 +94,8 @@ extension Solver {
         }
         guard overSource else { return [] }
         return facts.funcs.filter {
-            $0.kind == .function && $0.name == "next" && $0.params.isEmpty && $0.hasBody
+            $0.package == f.package && $0.kind == .function && $0.name == "next" && $0.params.isEmpty
+                && $0.hasBody
                 && $0.typeName.map { conforms($0, to: "AsyncIteratorProtocol", seen: []) } == true
         }
     }
