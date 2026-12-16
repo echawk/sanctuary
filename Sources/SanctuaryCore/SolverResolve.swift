@@ -93,7 +93,7 @@ extension Solver {
         return cands
     }
 
-    private func runs(_ node: FuncInfo, for access: Access) -> Bool {
+    func runs(_ node: FuncInfo, for access: Access) -> Bool {
         let onRead = node.kind == .getter || (node.kind == .propertyInit && node.runsOnRead)
         let onWrite = node.kind == .setter || node.kind == .observer
         switch access {

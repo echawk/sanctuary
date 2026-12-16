@@ -26,7 +26,7 @@ public enum Catalog {
         "repeatElement", "sequence", "isKnownUniquelyReferenced", "withExtendedLifetime",
         "withTaskGroup", "withThrowingTaskGroup", "withCheckedContinuation",
         "withCheckedThrowingContinuation", "withTaskCancellationHandler", "swap",
-        "withoutActuallyEscaping",
+        "withoutActuallyEscaping", "~=", "===", "!==", "&&", "||", "??", "..<", "...", "==", "!=",
     ]
 
     static let pureMembers = [
@@ -175,6 +175,72 @@ public enum Catalog {
             if let v = extra[k] { return v }
             if let v = entries[k] { return v }
         }
+        return nil
+    }
+}
+
+// MARK: qualified lookup (index-store mode)
+
+extension Catalog {
+    /// Owner types and protocols whose members are all pure in the standard library and Foundation.
+    /// Effectful members are listed by an exact or member-overlay entry, which wins over these.
+    static let pureOwners: Set<String> = Set(
+        pureTypes + [
+            "Sequence", "Collection", "BidirectionalCollection", "RandomAccessCollection",
+            "RangeReplaceableCollection", "MutableCollection", "LazySequenceProtocol", "StringProtocol",
+            "Equatable", "Hashable", "Comparable", "Numeric", "BinaryInteger", "FixedWidthInteger",
+            "SignedInteger", "UnsignedInteger", "BinaryFloatingPoint", "FloatingPoint", "Strideable",
+            "AdditiveArithmetic", "SignedNumeric", "RawRepresentable", "Identifiable", "CustomStringConvertible",
+            "Error", "Codable", "Encodable", "Decodable", "Encoder", "Decoder", "KeyedEncodingContainer",
+            "KeyedDecodingContainer", "UnkeyedEncodingContainer", "UnkeyedDecodingContainer",
+            "SingleValueEncodingContainer", "SingleValueDecodingContainer", "CodingKey", "CodingUserInfoKey",
+            "EncodingError", "DecodingError", "Optional", "Void", "Never", "Any", "AnyObject", "Sendable",
+            "ArraySlice", "ReversedCollection", "EnumeratedSequence", "Zip2Sequence", "LazyMapSequence",
+            "LazyFilterSequence", "LazySequence", "LazyCollection", "FlattenSequence", "PartialRangeFrom",
+            "PartialRangeUpTo", "PartialRangeThrough", "UnboundedRange", "StrideTo", "StrideThrough",
+            "IteratorProtocol", "IndexingIterator", "AnyIterator", "AnySequence", "AnyCollection",
+            "Unicode.Scalar", "Scalar", "UnicodeScalarView", "UTF8View", "UTF16View", "Index", "Element",
+            "Slice", "KeyValuePairs", "Mirror", "OptionSet", "SetAlgebra", "ExpressibleByStringLiteral",
+            "ExpressibleByArrayLiteral", "ExpressibleByDictionaryLiteral", "ExpressibleByIntegerLiteral",
+            "ExpressibleByFloatLiteral", "ExpressibleByBooleanLiteral", "ExpressibleByNilLiteral",
+            "TextOutputStream", "TextOutputStreamable", "LosslessStringConvertible", "Regex", "AnyRegexOutput",
+            "Substring", "RegexComponent", "Duration", "Comparison", "ISO8601DateFormatter", "MeasurementFormatter",
+            "PropertyListEncoder", "PropertyListDecoder", "AttributedString", "PersonNameComponents",
+            "URLRequest", "HTTPURLResponse", "URLResponse", "URLQueryItem", "CocoaError",
+            "URLError", "POSIXError", "Calendar", "Locale", "TimeZone", "Date", "DateInterval",
+        ])
+
+    /// Effects of a symbol with qualified name `q`, or nil when the catalog has no entry.
+    ///
+    /// Keys, most specific first: `Module.Type.member(sig)`, the same without the signature, then with
+    /// leading components dropped (`Type.member`). Order of the passes: the project's exact entries and
+    /// wildcards, the built-in exact entries, member overlays that add effects to any receiver
+    /// (`.random`, `.now`), built-in `Owner.*` wildcards, and finally the pure owners.
+    static func lookup(qualified q: QualifiedName, extra: [String: [EffectName]], usr: String) -> [EffectName]? {
+        if let v = extra[usr] { return v }
+        let comps = q.components
+        guard let member = comps.last else { return nil }
+        let owners = Array(comps.dropLast())
+        var exact: [String] = []
+        for start in 0..<max(owners.count, 1) {
+            let base = (owners[start...] + [member]).joined(separator: ".")
+            if !q.signature.isEmpty { exact.append(base + q.signature) }
+            exact.append(base)
+        }
+        if owners.count == 1 {
+            // `Swift.print`: a free function qualified by its module.
+            if !q.signature.isEmpty { exact.append(member + q.signature) }
+            exact.append(member)
+        }
+        let overlay = [".\(member)\(q.signature)", ".\(member)"].filter {
+            !(extra[$0] ?? entries[$0] ?? []).isEmpty
+        }
+        let wild = (0..<owners.count).map { owners[$0...].joined(separator: ".") + ".*" }
+        for k in exact + wild { if let v = extra[k] { return v } }
+        for k in exact { if let v = entries[k] { return v } }
+        for k in overlay { if let v = extra[k] ?? entries[k] { return v } }
+        for k in wild { if let v = entries[k] { return v } }
+        if owners.contains(where: pureOwners.contains) { return [] }
         return nil
     }
 }

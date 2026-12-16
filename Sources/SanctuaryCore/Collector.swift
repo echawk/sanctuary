@@ -13,6 +13,8 @@ struct NodeSpec {
     var attrs: [AttributeListSyntax] = []
     var accessor: String?
     var runsOnRead = false
+    /// Where the owning property or subscript is declared (accessor nodes only).
+    var ownerLoc: SourceLoc?
 }
 
 /// A property or subscript whose accessors are collected as nodes.
@@ -22,12 +24,13 @@ private struct Owner {
     var paramNames: [String]
     var attrs: AttributeListSyntax
     var runsOnRead: Bool
+    var at: SourceLoc
 
     func spec(_ kind: FuncKind, accessor: String, at loc: SourceLoc) -> NodeSpec {
         NodeSpec(
             name: name, kind: kind, loc: loc, hasBody: true, params: params,
             paramNames: paramNames + ["newValue", "oldValue"], attrs: [attrs], accessor: accessor,
-            runsOnRead: runsOnRead)
+            runsOnRead: runsOnRead, ownerLoc: at)
     }
 }
 
@@ -131,6 +134,7 @@ final class Collector: SyntaxVisitor {
         f.locals.formUnion(spec.paramNames)
         f.accessorName = spec.accessor
         f.runsOnRead = spec.runsOnRead
+        f.ownerLoc = spec.ownerLoc
         for list in spec.attrs { parseAnnotations(list, into: f) }
         if f.declared == nil, defaultPure, spec.hasBody {
             f.declared = []
@@ -227,6 +231,8 @@ final class Collector: SyntaxVisitor {
         switch block?.accessors {
         case .getter:
             begin(owner.spec(.getter, accessor: "get", at: here))
+            // The index records a shorthand getter at its opening brace, not at the name.
+            funcStack.last?.defLoc = block.map { loc($0) }
             pushed = true
         case .accessors(let list):
             accessorOwner = owner
@@ -259,7 +265,7 @@ final class Collector: SyntaxVisitor {
         let global = mods.contains("static") || mods.contains("class") || typeStack.isEmpty
         let owner = Owner(
             name: id.identifier.text, params: [], paramNames: [], attrs: decl.attributes,
-            runsOnRead: global || mods.contains("lazy"))
+            runsOnRead: global || mods.contains("lazy"), at: loc(id))
         openScope(owner, block: n.accessorBlock, initializer: n.initializer != nil, at: id)
         return .visitChildren
     }
@@ -273,7 +279,8 @@ final class Collector: SyntaxVisitor {
         let clause = n.parameterClause
         let owner = Owner(
             name: "subscript", params: Syntactic.subscriptParams(clause),
-            paramNames: Syntactic.paramNames(clause), attrs: n.attributes, runsOnRead: false)
+            paramNames: Syntactic.paramNames(clause), attrs: n.attributes, runsOnRead: false,
+            at: loc(n.subscriptKeyword))
         openScope(owner, block: n.accessorBlock, initializer: false, at: n.subscriptKeyword)
         return .visitChildren
     }
@@ -311,8 +318,10 @@ final class Collector: SyntaxVisitor {
                 guard Self.isStored(b.accessorBlock), !isLet || unsafeIso else { continue }
                 if let t = typeStack.last {
                     facts.staticVars[t, default: []].insert(id.identifier.text)
+                    facts.mutableVarLocs.append(loc(id))
                 } else {
                     facts.globalVars.insert(id.identifier.text)
+                    facts.mutableVarLocs.append(loc(id))
                 }
             }
         }
@@ -461,14 +470,14 @@ final class Collector: SyntaxVisitor {
             f.calls.append(
                 CallSite(
                     loc: here, kind: .bare, qualifier: nil, name: d.baseName.text, labels: labels,
-                    display: d.baseName.text + sig))
+                    display: d.baseName.text + sig, nameLoc: loc(d)))
         } else if let m = callee.as(MemberAccessExprSyntax.self) {
             let q = Syntactic.qualifierName(m.base)
             let name = m.declName.baseName.text
             f.calls.append(
                 CallSite(
                     loc: here, kind: .member, qualifier: q, name: name, labels: labels,
-                    display: (q.map { "\($0).\(name)" } ?? ".\(name)") + sig))
+                    display: (q.map { "\($0).\(name)" } ?? ".\(name)") + sig, nameLoc: loc(m.declName)))
         } else if callee.is(ArrayExprSyntax.self) || callee.is(DictionaryExprSyntax.self)
             || callee.is(ClosureExprSyntax.self)
         {

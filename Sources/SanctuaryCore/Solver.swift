@@ -3,6 +3,8 @@ struct Witness {
     /// Callee function whose effect we inherit; nil when the call itself is the source.
     var via: FuncInfo?
     var leaf: String
+    /// The call is to an unknown callee that was assumed `.io`.
+    var unknown = false
 }
 
 /// Builds the call graph from collected facts, infers effects to a fixpoint and checks declarations.
@@ -23,9 +25,13 @@ final class Solver {
     var edges: [Int: [(CallSite, [FuncInfo])]] = [:]
     var eff: [Int: Set<EffectName>] = [:]
     var wit: [Int: [EffectName: Witness]] = [:]
+    /// Index-store facts; nil for the purely syntactic analysis.
+    var indexData: IndexData?
+    var indexState = IndexState()
 
-    init(facts: ProgramFacts, config: Config) {
+    init(facts: ProgramFacts, config: Config, index: IndexData? = nil) {
         self.facts = facts
+        indexData = index
         self.config = config
         var all = facts.userEffects
         for e in config.effects { all[e.name] = e.implies ?? [] }
@@ -37,12 +43,13 @@ final class Solver {
     func run() -> Report {
         index()
         checkAnnotations()
-        for f in facts.funcs where f.hasBody { collect(f) }
+        if let ix = indexData { collectIndexed(ix) }
+        for f in facts.funcs where f.hasBody && !indexState.files.contains(f.loc.file) { collect(f) }
         solve()
         return report()
     }
 
-    private func index() {
+    func index() {
         for f in facts.funcs {
             if f.kind.isAccessor {
                 props[f.name, default: []].append(f)
@@ -84,7 +91,10 @@ final class Solver {
         for site in f.calls {
             let (targets, effects, unknown) = resolve(site, in: f)
             if unknown { unknownCounts[site.display, default: 0] += 1 }
-            for e in effects { addIntrinsic(f, e, Witness(site: site, via: nil, leaf: site.display)) }
+            for e in effects {
+                addIntrinsic(
+                    f, e, Witness(site: site, via: nil, leaf: site.display, unknown: unknown && e == "io"))
+            }
             addEdge(f, site, targets)
         }
         for ref in f.propRefs {
@@ -93,13 +103,17 @@ final class Solver {
                 display: ref.display)
             addEdge(f, site, resolveProperty(ref, in: f))
         }
-        if f.kind == .initializer, let t = f.typeName {
-            let site = CallSite(
-                loc: f.loc, kind: .bare, qualifier: nil, name: "init", labels: nil,
-                display: "\(t) stored properties and deinit")
-            addEdge(f, site, implicit[t] ?? [])
-        }
+        addConstructionEdge(f)
         collectGlobals(f)
+    }
+
+    /// An explicit initialiser runs its type's stored-property initialisers and `deinit`.
+    func addConstructionEdge(_ f: FuncInfo) {
+        guard f.kind == .initializer, let t = f.typeName else { return }
+        let site = CallSite(
+            loc: f.loc, kind: .bare, qualifier: nil, name: "init", labels: nil,
+            display: "\(t) stored properties and deinit")
+        addEdge(f, site, implicit[t] ?? [])
     }
 
     private func collectGlobals(_ f: FuncInfo) {
@@ -207,8 +221,7 @@ final class Solver {
         let ch = chain(f, e)
         let what =
             set.isEmpty ? "@Pure" : "@Effects(" + set.sorted().map { "." + $0 }.joined(separator: ", ") + ")"
-        let unknown = e == "io" && w.via == nil && resolve(w.site, in: f).unknown
-        let note = unknown ? " (unknown callee, assumed .io; add it to the catalog if it is pure)" : ""
+        let note = w.unknown ? " (unknown callee, assumed .io; add it to the catalog if it is pure)" : ""
         let reason = label == "declared" || label == "pure by config" ? "" : " [\(label)]"
         let msg =
             "'\(f.qualifiedName)' is \(what)\(reason) but performs .\(e)\(note): "
@@ -233,6 +246,13 @@ final class Solver {
         }
         let trust = TrustReport(
             catalogEntries: config.catalog, userEffects: userEffects, unknownCallees: unknownCounts)
-        return Report(functions: reports, trust: trust, diagnostics: diagnostics, parseErrors: [])
+        var r = Report(functions: reports, trust: trust, diagnostics: diagnostics, parseErrors: [])
+        if indexData != nil {
+            r.index = IndexSummary(
+                functionsIndexed: indexState.functionsIndexed,
+                functionsSyntactic: facts.funcs.filter { $0.hasBody && !indexState.files.contains($0.loc.file) }.count,
+                occurrencesUnattributed: indexState.occurrencesUnattributed)
+        }
+        return r
     }
 }

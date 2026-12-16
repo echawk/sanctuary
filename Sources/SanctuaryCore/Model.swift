@@ -36,6 +36,8 @@ struct CallSite {
     var display: String
     /// Calls that are certainly pure and need no lookup (array literals, closures).
     var alwaysPure = false
+    /// Position of the callee name token (where the index records the occurrence); calls only.
+    var nameLoc: SourceLoc?
     var isReference: Bool { labels == nil }
 }
 
@@ -74,6 +76,10 @@ final class FuncInfo {
     var accessorName: String?
     /// Static, class or global stored property: its initialiser runs on first read, not at construction.
     var runsOnRead = false
+    /// Where the owning property or subscript is declared (accessor and property-initialiser nodes).
+    var ownerLoc: SourceLoc?
+    /// Where the index records the definition, when that differs from `loc`.
+    var defLoc: SourceLoc?
 
     init(
         id: Int, name: String, typeName: String?, kind: FuncKind, params: [ParamInfo],
@@ -131,4 +137,6 @@ struct ProgramFacts {
     var globalVars: Set<String> = []
     var staticVars: [String: Set<String>] = [:]
     var effectDeclLocs: [EffectName: SourceLoc] = [:]
+    /// Declarations of mutable global and static stored properties (the name token).
+    var mutableVarLocs: [SourceLoc] = []
 }

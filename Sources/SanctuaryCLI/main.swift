@@ -3,20 +3,34 @@ import SanctuaryCore
 
 let usage = """
     usage: sanctuary check [--config .sanctuary.yml] [--json report.json] [--report]
-                           [--baseline file [--update-baseline]] <paths...>
+                           [--baseline file [--update-baseline]]
+                           [--index-store dir | --build package [--target name]] <paths...>
+      --index-store dir   resolve calls with the type facts in a Swift index store
+      --build package     run `swift build` on the package with an index store, then use it
+                          (<paths...> defaults to <package>/Sources)
+      --target name       with --build: build only that target
+      --scratch dir       writable directory for temporary files (default: next to the index store)
       --baseline file     fail only on violations that the file does not list
       --update-baseline   rewrite the baseline from the current violations and exit 0
-      exit 0 clean, 1 violations, 2 usage or parse error
+      sanctuary dump-index <store> <files...>   print the index occurrences of the files
+      exit 0 clean, 1 violations, 2 usage, parse or index error
     """
 
 struct Options {
     var configPath: String?
     var jsonPath: String?
     var baselinePath: String?
+    var indexStore: String?
+    var buildPackage: String?
+    var target: String?
+    var scratch: String?
     var updateBaseline = false
     var printReport = false
     var paths: [String] = []
 }
+
+/// An absolute, normalised path (the index database needs one).
+func absolute(_ p: String) -> String { URL(fileURLWithPath: p).standardizedFileURL.path }
 
 func fail(_ msg: String) -> Never {
     FileHandle.standardError.write(Data((msg + "\n").utf8))
@@ -26,6 +40,8 @@ func fail(_ msg: String) -> Never {
 func parseOptions(_ args: [String]) -> Options {
     let valued: [String: WritableKeyPath<Options, String?>] = [
         "--config": \.configPath, "--json": \.jsonPath, "--baseline": \.baselinePath,
+        "--index-store": \.indexStore, "--build": \.buildPackage, "--target": \.target,
+        "--scratch": \.scratch,
     ]
     let flags: [String: WritableKeyPath<Options, Bool>] = [
         "--report": \.printReport, "--update-baseline": \.updateBaseline,
@@ -49,9 +65,22 @@ func parseOptions(_ args: [String]) -> Options {
         }
         i += 1
     }
-    if options.paths.isEmpty || (options.updateBaseline && options.baselinePath == nil) { fail(usage) }
+    if let p = options.buildPackage, options.paths.isEmpty { options.paths = [p + "/Sources"] }
+    if options.paths.isEmpty || (options.updateBaseline && options.baselinePath == nil)
+        || (options.indexStore != nil && options.buildPackage != nil)
+    {
+        fail(usage)
+    }
     return options
 }
+
+/// The index store to read: the given one, or the result of building the package.
+func indexStorePath(_ options: Options) throws -> String? {
+    if let s = options.indexStore { return s }
+    guard let pkg = options.buildPackage else { return nil }
+    return try IndexBuild.build(package: pkg, target: options.target)
+}
+
 func loadInputs(_ options: Options) throws -> (Config, [SourceInput]) {
     var config = Config()
     if let p = options.configPath {
@@ -113,12 +142,25 @@ func printDiagnostics(_ report: Report, options: Options) throws -> Bool {
 
 func main() {
     var args = Array(CommandLine.arguments.dropFirst())
+    if args.first == "dump-index", args.count >= 3 {
+        do {
+            let store = args[1]
+            let scratch = absolute(store + "/../sanctuary-scratch")
+            print(try IndexStoreLocator.dump(storePath: store, files: Array(args[2...]), scratch: scratch))
+            exit(0)
+        } catch { fail("sanctuary: \(error)") }
+    }
     guard args.first == "check" else { fail(usage) }
     args.removeFirst()
     let options = parseOptions(args)
     do {
         let (config, inputs) = try loadInputs(options)
-        let report = Analyzer.analyze(inputs, config: config)
+        var handle: IndexHandle?
+        if let store = try indexStorePath(options) {
+            let scratch = absolute(options.scratch ?? store + "/../sanctuary-scratch")
+            handle = try IndexHandle.load(storePath: store, files: inputs.map(\.path), scratch: scratch)
+        }
+        let report = Analyzer.analyze(inputs, config: config, index: handle)
         for d in report.parseErrors { print(d.rendered) }
         if !report.parseErrors.isEmpty { fail("sanctuary: \(report.parseErrors.count) parse errors") }
         let failed = try printDiagnostics(report, options: options)
@@ -127,6 +169,13 @@ func main() {
             let enc = JSONEncoder()
             enc.outputFormatting = [.prettyPrinted, .sortedKeys]
             try enc.encode(report).write(to: URL(fileURLWithPath: j))
+        }
+        if let ix = report.index {
+            let unknown = report.trust.unknownCallees.values.reduce(0, +)
+            print(
+                "sanctuary: index mode: \(ix.functionsIndexed) functions resolved by USR, "
+                    + "\(ix.functionsSyntactic) syntactically (file not in the index), "
+                    + "\(unknown) unknown callee sites in \(report.trust.unknownCallees.count) APIs")
         }
         let checked = report.functions.filter { $0.declared != nil }.count
         print(

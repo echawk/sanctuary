@@ -47,11 +47,15 @@ public struct Report: Sendable, Codable {
     public var trust: TrustReport
     public var diagnostics: [Diagnostic]
     public var parseErrors: [Diagnostic]
+    /// Present when the run used an index store.
+    public var index: IndexSummary?
     public var violationCount: Int { functions.reduce(0) { $0 + $1.violations.count } }
 }
 
 public enum Analyzer {
-    public static func analyze(_ inputs: [SourceInput], config: Config = Config()) -> Report {
+    public static func analyze(
+        _ inputs: [SourceInput], config: Config = Config(), index: IndexHandle? = nil
+    ) -> Report {
         var facts = ProgramFacts()
         var parseErrors: [Diagnostic] = []
         for input in inputs {
@@ -62,7 +66,7 @@ public enum Analyzer {
             c.walk(tree)
             facts = c.facts
         }
-        var report = Solver(facts: facts, config: config).run()
+        var report = Solver(facts: facts, config: config, index: index?.data).run()
         report.parseErrors = parseErrors
         return report
     }

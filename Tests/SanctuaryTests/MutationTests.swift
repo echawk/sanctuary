@@ -136,7 +136,7 @@ struct MutationOutcome {
     var misses: [String] = []
 }
 
-private func analyze(_ text: String) -> Report {
+func analyzeSyntactic(_ text: String) -> Report {
     Analyzer.analyze([SourceInput(path: "Mutation.swift", text: text)])
 }
 
@@ -175,12 +175,58 @@ private func judge(
     return problems
 }
 
-func runMutations(on source: String, mutants: [Mutant]) -> MutationOutcome {
+/// How a mutated source is turned into a report.
+enum AnalysisMode: String {
+    case syntactic, index
+
+    /// Analyses `texts` (in parallel for the index mode, whose compile step dominates).
+    /// A source that fails to compile yields nil.
+    func analyze(_ texts: [String]) -> [Report?] {
+        switch self {
+        case .syntactic: return texts.map { analyzeSyntactic($0) }
+        case .index:
+            let box = ResultBox(count: texts.count)
+            DispatchQueue.concurrentPerform(iterations: texts.count) { i in
+                box.set(i, try? IndexHarness.analyze(texts[i]))
+            }
+            return box.results
+        }
+    }
+}
+
+/// Thread-safe slots for the parallel analysis.
+final class ResultBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private(set) var results: [Report?]
+    init(count: Int) { results = Array(repeating: nil, count: count) }
+    func set(_ i: Int, _ r: Report?) {
+        lock.lock()
+        results[i] = r
+        lock.unlock()
+    }
+}
+
+private struct Job {
+    var mutant: Mutant
+    var function: FunctionReport
+    var label: String
+    var text: String
+}
+
+func runMutations(on source: String, mutants: [Mutant], mode: AnalysisMode = .syntactic) -> MutationOutcome {
     let tree = Parser.parse(source: source)
-    let original = analyze(source)
+    guard let original = mode.analyze([source])[0] else {
+        var outcome = MutationOutcome()
+        outcome.misses.append("the unmutated corpus does not compile")
+        return outcome
+    }
     let finder = TargetFinder(tree: tree)
     finder.walk(tree)
-    var outcome = MutationOutcome()
+    var jobs: [Job] = []
+    if mode == .index {
+        let out = original.functions.filter { $0.declared != nil && !$0.violations.isEmpty }
+        print("mutation[index]: excluded (violation in the unmutated corpus): \(out.map(\.name))")
+    }
     for target in finder.targets {
         guard
             let f = original.functions.first(where: {
@@ -190,63 +236,112 @@ func runMutations(on source: String, mutants: [Mutant]) -> MutationOutcome {
         for (listID, count) in target.lists {
             for position in 0...count {
                 for m in mutants {
-                    let rewritten = Inserter(listID: listID, position: position, snippet: m.snippet)
-                        .rewrite(tree)
-                    let report = analyze(rewritten.description)
-                    outcome.total += 1
-                    outcome.perKind[m.name, default: 0] += 1
-                    let label = "\(f.name) @\(position) [\(m.name)]"
-                    outcome.misses += judge(m, report: report, original: original, function: f, label: label)
+                    let text = Inserter(listID: listID, position: position, snippet: m.snippet)
+                        .rewrite(tree).description
+                    jobs.append(
+                        Job(mutant: m, function: f, label: "\(f.name) @\(position) [\(m.name)]", text: text))
                 }
             }
         }
+    }
+    // Every mutant costs a swiftc run, so the default gate checks every third one (kinds cycle with a
+    // period of 5 and 2, so all stay covered). SANCTUARY_MUTATION=full runs all of them.
+    if mode == .index, ProcessInfo.processInfo.environment["SANCTUARY_MUTATION"] != "full" {
+        jobs = jobs.enumerated().filter { $0.offset % 3 == 0 }.map(\.element)
+    }
+    var outcome = MutationOutcome()
+    let reports = mode.analyze(jobs.map(\.text))
+    for (job, report) in zip(jobs, reports) {
+        outcome.total += 1
+        outcome.perKind[job.mutant.name, default: 0] += 1
+        guard let report else {
+            outcome.misses.append("\(job.label): mutant does not compile")
+            continue
+        }
+        outcome.misses += judge(
+            job.mutant, report: report, original: original, function: job.function, label: job.label)
     }
     return outcome
 }
 
 @Suite struct MutationTests {
-    @Test func everyEffectfulMutantIsFlaggedAndPureOnesAreNot() throws {
+    private func run(_ mode: AnalysisMode) throws {
         let source = try String(contentsOf: corpusURL, encoding: .utf8)
-        let effectful = runMutations(on: source, mutants: effectMutants)
-        let pure = runMutations(on: source, mutants: pureMutants)
+        let effectful = runMutations(on: source, mutants: effectMutants, mode: mode)
+        let pure = runMutations(on: source, mutants: pureMutants, mode: mode)
         let kinds = effectful.perKind.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
         print(
-            "mutation: \(effectful.total) effectful mutants (\(kinds.joined(separator: " "))), "
+            "mutation[\(mode.rawValue)]: \(effectful.total) effectful mutants (\(kinds.joined(separator: " "))), "
                 + "\(effectful.misses.count) misses; \(pure.total) pure mutants, "
                 + "\(pure.misses.count) false positives")
-        #expect(effectful.total > 100)
+        #expect(effectful.total > 50)
         #expect(effectful.misses.isEmpty, "\(effectful.misses.joined(separator: "\n"))")
         #expect(pure.misses.isEmpty, "\(pure.misses.joined(separator: "\n"))")
+    }
+
+    @Test(.enabled(if: IndexHarness.available))
+    func corpusIsCleanWithTypeFacts() throws {
+        let source = try String(contentsOf: corpusURL, encoding: .utf8)
+        let report = try IndexHarness.analyze(source)
+        let bad = report.functions.filter { !$0.violations.isEmpty }
+        #expect(bad.isEmpty, "\(bad.map { ($0.name, $0.violations.map(\.message)) })")
+        #expect(report.index?.functionsSyntactic == 0)
+    }
+
+    @Test func everyEffectfulMutantIsFlaggedAndPureOnesAreNot() throws {
+        try run(.syntactic)
+    }
+
+    @Test(.enabled(if: IndexHarness.available))
+    func everyEffectfulMutantIsFlaggedAndPureOnesAreNotWithTypeFacts() throws {
+        try run(.index)
     }
 }
 
 /// Places where name matching is unsound, found with the mutation harness. Each case states the effect
-/// the checker should report; `withKnownIssue` keeps the gap visible until type facts close it.
+/// the checker should report. The syntactic path still misses them (kept as known issues, since it is
+/// the fallback for files without an index); the index-store mode closes both.
 @Suite struct UnsoundnessProbes {
-    private func violations(_ source: String) -> Set<String> {
-        let r = analyze(source)
+    private static let propertyRead =
+        "@Pure func probe(_ fm: FileManager) -> String { fm.currentDirectoryPath }"
+    private static let hiddenByName = """
+        struct Cache { func write(_ d: Data) {} }
+        @Pure func probe(_ handle: FileHandle) { handle.write(Data()) }
+        """
+
+    private func syntactic(_ source: String) -> Set<String> {
+        Set(analyzeSyntactic(source).functions.filter { $0.name.hasPrefix("probe") }.flatMap { $0.violations.map(\.effect) })
+    }
+
+    private func violations(_ source: String, indexed: Bool) throws -> Set<String> {
+        let r = indexed ? try IndexHarness.analyze(source) : analyzeSyntactic(source)
         return Set(r.functions.filter { $0.name.hasPrefix("probe") }.flatMap { $0.violations.map(\.effect) })
     }
 
-    @Test func propertyReadOfUnknownDeclarationIsIgnored() {
-        withKnownIssue("a property read of an API missing from the catalog is not an error") {
-            #expect(
-                violations("@Pure func probe(_ fm: FileManager) -> String { fm.currentDirectoryPath }") != [])
+    @Test(.enabled(if: IndexHarness.available))
+    func propertyReadOfUnknownDeclarationIsFlaggedWithTypeFacts() throws {
+        #expect(try violations(Self.propertyRead, indexed: true) == ["fs"])
+    }
+
+    @Test(.enabled(if: IndexHarness.available))
+    func sameNamedSourceMethodNoLongerHidesTheFrameworkCall() throws {
+        #expect(try violations(Self.hiddenByName, indexed: true) == ["fs"])
+    }
+
+    @Test func propertyReadOfUnknownDeclarationIsIgnoredSyntactically() throws {
+        withKnownIssue("without type facts a property read of an API missing from the catalog is not an error") {
+            #expect(syntactic(Self.propertyRead) != [])
         }
     }
 
-    @Test func sameNamedSourceMethodHidesAnUnknownReceiverMethod() {
-        withKnownIssue("a pure source method named like a Foundation one hides the Foundation call") {
-            let source = """
-                struct Cache { func send(_ n: Int) {} }
-                @Pure func probe(_ socket: FileHandle) { socket.send(1) }
-                """
-            #expect(violations(source) != [])
+    @Test func sameNamedSourceMethodHidesAnUnknownReceiverMethodSyntactically() throws {
+        withKnownIssue("without type facts a pure source method named like a Foundation one hides the call") {
+            #expect(syntactic(Self.hiddenByName) != [])
         }
     }
 
-    @Test func functionValuesAreFlaggedAsUnknownNotAsTheirEffect() {
+    @Test func functionValuesAreFlaggedAsUnknownNotAsTheirEffect() throws {
         // Sound but imprecise: the call of a stored function value is `.io`, never the effect it hides.
-        #expect(violations("@Pure func probe() { let f = Date.init; _ = f() }") == ["io"])
+        #expect(syntactic("@Pure func probe() { let f = Date.init; _ = f() }") == ["io"])
     }
 }
