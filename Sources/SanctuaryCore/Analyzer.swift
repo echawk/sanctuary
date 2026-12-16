@@ -13,11 +13,59 @@ public struct SourceInput: Sendable {
 }
 
 public struct Diagnostic: Sendable, Codable, Equatable {
-    public enum Severity: String, Sendable, Codable { case error, warning }
+    public enum Severity: String, Sendable, Codable { case error, warning, note }
+    public struct Note: Sendable, Codable, Equatable {
+        public var loc: SourceLoc
+        public var message: String
+    }
     public var loc: SourceLoc
     public var severity: Severity
     public var message: String
-    public var rendered: String { "\(loc.file):\(loc.line):\(loc.column): \(severity.rawValue): \(message)" }
+    public var group: DiagnosticGroup
+    public var notes: [Note] = []
+    /// Suggested annotation text, e.g. "@Effects(.clock, .db)" or "@Pure".
+    public var fixIt: String?
+
+    /// The main line, then one line per note. This is the only place that formats a diagnostic.
+    public var rendered: String {
+        let head = "\(loc.file):\(loc.line):\(loc.column): \(severity.rawValue): \(message)"
+        var lines = ["\(head) [#\(group.rawValue)]"]
+        for n in notes {
+            lines.append("\(n.loc.file):\(n.loc.line):\(n.loc.column): note: \(n.message)")
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
+public enum DiagnosticGroup: String, Sendable, Codable, CaseIterable {
+    case undeclaredEffect = "UndeclaredEffect"
+    case unknownCallee = "UnknownCallee"
+    case unknownEffect = "UnknownEffect"
+    case invalidAnnotation = "InvalidAnnotation"
+    case missingEffectAnnotation = "MissingEffectAnnotation"
+    case unannotatedProtocolRequirement = "UnannotatedProtocolRequirement"
+    case parseError = "ParseError"
+
+    /// The severity a diagnostic of this group has unless a flag changes it.
+    public var defaultSeverity: Diagnostic.Severity {
+        switch self {
+        case .missingEffectAnnotation, .unannotatedProtocolRequirement: return .warning
+        default: return .error
+        }
+    }
+
+    public var summary: String {
+        switch self {
+        case .undeclaredEffect: return "a call performs an effect the caller's annotation does not allow"
+        case .unknownCallee: return "a call to an unresolved function is assumed to perform .io"
+        case .unknownEffect: return "an annotation names an effect that is not declared"
+        case .invalidAnnotation: return "an @Pure or @Effects annotation is malformed"
+        case .missingEffectAnnotation: return "a require_annotations declaration has no effect annotation"
+        case .unannotatedProtocolRequirement:
+            return "a call goes through a public protocol requirement that has no annotation"
+        case .parseError: return "the source does not parse"
+        }
+    }
 }
 
 public struct Violation: Sendable, Codable, Equatable {
@@ -82,7 +130,7 @@ public enum Analyzer {
                 let l = conv.location(for: $0.position)
                 return Diagnostic(
                     loc: SourceLoc(file: path, line: l.line, column: l.column), severity: .error,
-                    message: "parse error: \($0.message)")
+                    message: "parse error: \($0.message)", group: .parseError)
             }
     }
 }

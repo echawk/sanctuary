@@ -4,7 +4,9 @@ import SanctuaryCore
 let usage = """
     usage: sanctuary check [--config .sanctuary.yml] [--json report.json] [--report]
                            [--baseline file [--update-baseline]]
-                           [--index-store dir | --build package [--target name]] <paths...>
+                           [--index-store dir | --build package [--target name]]
+                           [-Werror group] [-Wwarning group] [-warnings-as-errors] [-suppress-warnings]
+                           <paths...>
       --index-store dir   resolve calls with the type facts in a Swift index store
       --build package     run `swift build` on the package, then use the index store it wrote
                           (<paths...> defaults to <package>/Sources)
@@ -12,8 +14,13 @@ let usage = """
       --scratch dir       writable directory for temporary files (default: next to the index store)
       --baseline file     fail only on violations that the file does not list
       --update-baseline   rewrite the baseline from the current violations and exit 0
+      -Werror group       make the warnings of a diagnostic group errors (repeatable)
+      -Wwarning group     keep a group's warnings as warnings (repeatable; not for error groups)
+      -warnings-as-errors make every warning an error
+      -suppress-warnings  hide the remaining warnings (not with -Werror or -warnings-as-errors)
+      sanctuary print-diagnostic-groups         list the diagnostic groups and their default severity
       sanctuary dump-index <store> <files...>   print the index occurrences of the files
-      exit 0 clean, 1 violations, 2 usage, parse or index error
+      exit 0 clean or warnings only, 1 errors, 2 usage, parse or index error
     """
 
 struct Options {
@@ -26,6 +33,8 @@ struct Options {
     var scratch: String?
     var updateBaseline = false
     var printReport = false
+    /// Diagnostic flags as typed, e.g. `-Werror`, `UndeclaredEffect`, `-suppress-warnings`.
+    var diagnosticFlags: [String] = []
     var paths: [String] = []
 }
 
@@ -35,6 +44,19 @@ func absolute(_ p: String) -> String { URL(fileURLWithPath: p).standardizedFileU
 func fail(_ msg: String) -> Never {
     FileHandle.standardError.write(Data((msg + "\n").utf8))
     exit(2)
+}
+
+/// A severity flag at `args[i]`, with its group when it takes one, and the index after it.
+func diagnosticFlag(_ args: [String], at i: Int) -> (flags: [String], next: Int)? {
+    switch args[i] {
+    case "-Werror", "-Wwarning":
+        guard i + 1 < args.count else { fail(usage) }
+        return ([args[i], args[i + 1]], i + 2)
+    case "-warnings-as-errors", "-suppress-warnings":
+        return ([args[i]], i + 1)
+    default:
+        return nil
+    }
 }
 
 func parseOptions(_ args: [String]) -> Options {
@@ -50,6 +72,11 @@ func parseOptions(_ args: [String]) -> Options {
     var i = 0
     while i < args.count {
         let a = args[i]
+        if let parsed = diagnosticFlag(args, at: i) {
+            options.diagnosticFlags += parsed.flags
+            i = parsed.next
+            continue
+        }
         if let key = valued[a] {
             guard i + 1 < args.count else { fail(usage) }
             options[keyPath: key] = args[i + 1]
@@ -152,12 +179,15 @@ func dumpIndex(_ args: [String]) -> Never {
 /// Runs the analysis, with type facts when an index store was given or built.
 func analyze(_ options: Options) throws -> Report {
     let (config, inputs) = try loadInputs(options)
+    let severities = try DiagnosticOptions.make(config: config, flags: options.diagnosticFlags)
     var handle: IndexHandle?
     if let store = try indexStorePath(options) {
         let scratch = absolute(options.scratch ?? store + "/../sanctuary-scratch")
         handle = try IndexHandle.load(storePath: store, files: inputs.map(\.path), scratch: scratch)
     }
-    return Analyzer.analyze(inputs, config: config, index: handle)
+    var report = Analyzer.analyze(inputs, config: config, index: handle)
+    report.diagnostics = DiagnosticOptions.apply(severities, to: report.diagnostics)
+    return report
 }
 
 func printSummary(_ report: Report) {
@@ -177,6 +207,10 @@ func printSummary(_ report: Report) {
 func main() {
     var args = Array(CommandLine.arguments.dropFirst())
     if args.first == "dump-index", args.count >= 3 { dumpIndex(args) }
+    if args == ["print-diagnostic-groups"] {
+        for line in DiagnosticGroup.listing() { print(line) }
+        exit(0)
+    }
     guard args.first == "check" else { fail(usage) }
     args.removeFirst()
     let options = parseOptions(args)
@@ -193,6 +227,8 @@ func main() {
         }
         printSummary(report)
         exit(failed ? 1 : 0)
+    } catch let usageError as DiagnosticOptions.UsageError {
+        fail(usageError.description)
     } catch {
         fail("sanctuary: \(error)")
     }

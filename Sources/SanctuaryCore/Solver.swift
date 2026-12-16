@@ -65,14 +65,15 @@ final class Solver {
     private func checkAnnotations() {
         for f in facts.funcs {
             for (l, m) in f.annotationErrors {
-                diagnostics.append(.init(loc: l, severity: .error, message: m))
+                diagnostics.append(.init(loc: l, severity: .error, message: m, group: .invalidAnnotation))
             }
             for e in f.declared ?? [] where !model.isKnown(e) {
                 let hint = "declare it with Effect(\"\(e)\") or in .sanctuary.yml"
+                let msg = "unknown effect '.\(e)' on '\(f.qualifiedName)'"
                 diagnostics.append(
                     .init(
-                        loc: f.loc, severity: .error,
-                        message: "unknown effect '.\(e)' on '\(f.qualifiedName)'; \(hint)"))
+                        loc: f.loc, severity: .error, message: msg, group: .unknownEffect,
+                        notes: [.init(loc: f.loc, message: hint)]))
             }
         }
     }
@@ -199,13 +200,13 @@ final class Solver {
         }
     }
 
-    private func violations(of f: FuncInfo, inferred: [EffectName]) -> [Violation] {
+    private func violations(of f: FuncInfo, inferred: [EffectName]) -> [(Violation, Diagnostic)] {
         var bounds: [(label: String, set: Set<EffectName>)] = []
         if let d = f.declared { bounds.append((f.pureByConfig ? "pure by config" : "declared", d)) }
         for r in requirements(for: f) {
             bounds.append(("required by \(r.typeName ?? "?").\(r.name)", r.declared ?? []))
         }
-        var out: [Violation] = []
+        var out: [(Violation, Diagnostic)] = []
         for (label, set) in bounds {
             for e in inferred where !model.allows(set, e) {
                 guard let w = wit[f.id]?[e] else { continue }
@@ -215,32 +216,107 @@ final class Solver {
         return out
     }
 
+    /// The violation, and its diagnostic (wording and notes per diagnostic group).
     private func violation(
         _ f: FuncInfo, _ e: EffectName, _ w: Witness, label: String, set: Set<EffectName>
-    ) -> Violation {
+    ) -> (Violation, Diagnostic) {
         let ch = chain(f, e)
-        let what =
-            set.isEmpty ? "@Pure" : "@Effects(" + set.sorted().map { "." + $0 }.joined(separator: ", ") + ")"
-        let note = w.unknown ? " (unknown callee, assumed .io; add it to the catalog if it is pure)" : ""
-        let reason = label == "declared" || label == "pure by config" ? "" : " [\(label)]"
-        let msg =
-            "'\(f.qualifiedName)' is \(what)\(reason) but performs .\(e)\(note): "
-            + ch.joined(separator: " -> ")
-        return Violation(effect: e, loc: w.site.loc, chain: ch, message: msg)
+        let base = set.isEmpty ? "@Pure" : annotationText(set)
+        let own = label == "pure by config" ? "@Pure (default_pure)" : base
+        let via = label == "declared" || label == "pure by config" ? "" : " (via \(label))"
+        let declared = own + via
+        // chain[1] is the first callee; a callee that is itself annotated carries a marker to strip.
+        let first = ch.count > 1 ? ch[1] : ch[0]
+        let marker = " (declared)"
+        let callee = first.hasSuffix(marker) ? String(first.dropLast(marker.count)) : first
+        let path = Diagnostic.Note(loc: w.site.loc, message: "effect path: " + ch.joined(separator: " -> "))
+        let msg: String
+        let group: DiagnosticGroup
+        var notes = [path]
+        if w.unknown {
+            group = .unknownCallee
+            let what = "call to unknown function '\(callee)' is assumed to perform '.\(e)'"
+            msg = "\(what), but '\(f.qualifiedName)' is declared \(declared)"
+            let last = ch[ch.count - 1]
+            let hint = "add '\(last)' to the catalog in .sanctuary.yml if it has no effects"
+            notes.append(.init(loc: w.site.loc, message: hint))
+        } else {
+            group = .undeclaredEffect
+            let what = "call to '\(callee)' performs effect '.\(e)'"
+            msg = "\(what), but '\(f.qualifiedName)' is declared \(declared)"
+        }
+        let v = Violation(effect: e, loc: w.site.loc, chain: ch, message: msg)
+        return (v, Diagnostic(loc: w.site.loc, severity: .error, message: msg, group: group, notes: notes))
+    }
+
+    private func annotationText(_ set: Set<EffectName>) -> String {
+        "@Effects(" + set.sorted().map { "." + $0 }.joined(separator: ", ") + ")"
+    }
+
+    // MARK: require_annotations
+
+    private func needsAnnotation(_ f: FuncInfo) -> Bool {
+        guard f.hasBody, config.requireAnnotations.contains(where: { globMatches($0, f.loc.file) }) else {
+            return false
+        }
+        switch f.kind {
+        case .function: return f.parent == nil
+        case .initializer, .deinitializer, .getter, .setter, .observer: return true
+        case .requirement, .propertyInit: return false
+        }
+    }
+
+    /// One warning per declaration without an annotation of its own or an inherited one. The accessors
+    /// of one property or subscript are one declaration, so they share the warning.
+    private func missingAnnotations() -> [Diagnostic] {
+        guard !config.requireAnnotations.isEmpty else { return [] }
+        var declarations: [[FuncInfo]] = []
+        var byOwner: [SourceLoc: Int] = [:]
+        for f in facts.funcs where needsAnnotation(f) {
+            guard let owner = f.ownerLoc else {
+                declarations.append([f])
+                continue
+            }
+            if let i = byOwner[owner] {
+                declarations[i].append(f)
+            } else {
+                byOwner[owner] = declarations.count
+                declarations.append([f])
+            }
+        }
+        return declarations.compactMap { missingAnnotation($0) }
+    }
+
+    private func missingAnnotation(_ nodes: [FuncInfo]) -> Diagnostic? {
+        let annotated = nodes.contains { $0.declared != nil || !requirements(for: $0).isEmpty }
+        guard !annotated, let first = nodes.first else { return nil }
+        let inferred = Set(nodes.flatMap { eff[$0.id] ?? [] })
+        let loc = first.ownerLoc ?? first.loc
+        let names = inferred.sorted().map { "." + $0 }.joined(separator: ", ")
+        let fix = inferred.isEmpty ? "@Pure" : annotationText(inferred)
+        return Diagnostic(
+            loc: loc, severity: .warning, message: "'\(first.qualifiedName)' has no effect annotation",
+            group: .missingEffectAnnotation,
+            notes: [
+                .init(loc: loc, message: "inferred effects: \(inferred.isEmpty ? "none" : names)"),
+                .init(loc: loc, message: "insert '\(fix)'"),
+            ],
+            fixIt: fix)
     }
 
     private func report() -> Report {
         var reports: [FunctionReport] = []
         for f in facts.funcs {
             let inferred = (eff[f.id] ?? []).sorted()
-            let vs = f.hasBody ? violations(of: f, inferred: inferred) : []
-            for v in vs { diagnostics.append(.init(loc: v.loc, severity: .error, message: v.message)) }
+            let found = f.hasBody ? violations(of: f, inferred: inferred) : []
+            diagnostics += found.map { $0.1 }
             reports.append(
                 FunctionReport(
                     name: f.qualifiedName, loc: f.loc, declared: f.declared.map { $0.sorted() },
                     declaredBy: f.declared == nil ? nil : (f.pureByConfig ? "config" : "annotation"),
-                    inferred: inferred, violations: vs))
+                    inferred: inferred, violations: found.map { $0.0 }))
         }
+        diagnostics += missingAnnotations()
         diagnostics.sort {
             ($0.loc.file, $0.loc.line, $0.loc.column) < ($1.loc.file, $1.loc.line, $1.loc.column)
         }
