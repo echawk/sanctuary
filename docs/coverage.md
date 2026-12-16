@@ -8,8 +8,8 @@ Constructs that run code the syntax does not show are also in the mutation corpu
 (`Fixtures/CoverageCorpus.swift`): an effect inserted in the body of the callback, accessor, builder or
 initialiser must reach its `@Pure` drivers, in both modes (`MutationCallbackTests`, `MutationTests`).
 
-Status: `covered` means the effects are tracked; `covered-io` means the construct is not modelled and is
-reported as an unknown callee (`.io`), never as pure; `gap` means a known hole; `n/a` means a real-world codebase does not
+Status: `covered` means the effects are tracked; `covered-unknown` means the construct is not modelled and is
+reported as an unknown callee (`.unknown`), never as pure; `gap` means a known hole; `n/a` means a real-world codebase does not
 use it (a fixture exists when the construct is cheap to model, shown in the last column).
 
 Fixture names are `Coverage<Name>.swift` unless stated. Mutation: `corpus` is `CoverageCorpus.swift`.
@@ -20,12 +20,12 @@ Fixture names are `Coverage<Name>.swift` unless stated. Mutation: `corpus` is `C
 | property wrapper accessors and `init(wrappedValue:)` | none in source | 0 | covered | Wrappers, corpus |
 | `$name` projected value | none | 0 | covered | Wrappers, corpus |
 | framework wrappers (`@State`, `@Environment`, `@Bindable`, ArgumentParser `@Option`) | — | 776 | covered (listed as pure) | SwiftUI |
-| unlisted wrapper (`@AppStorage`) | none seen | 0 | covered-io (unknown callee at each use) | Wrappers |
+| unlisted wrapper (`@AppStorage`) | none seen | 0 | covered-unknown (unknown callee at each use) | Wrappers |
 | `@Observable`, `@ObservationIgnored` | — | 56 | covered | Wrappers |
 | `@MainActor`, `nonisolated`, actors | — | 119 | covered (isolation is not an effect) | Declarations, Async (not a Coverage fixture) |
 | `@TaskLocal` | none | 0 | n/a (covered anyway) | Wrappers |
 | `@resultBuilder` definition and use | none | 0 | n/a (covered anyway) | Builders, corpus |
-| SwiftUI `ViewBuilder` bodies | — | ~600 | covered-io (framework unknown) | SwiftUI |
+| SwiftUI `ViewBuilder` bodies | — | ~600 | covered-unknown (framework unknown) | SwiftUI |
 | `#if`, `#elseif`, `#else`, `canImport`, `os()` | — | 55 | covered (inactive branch read syntactically) | Conditional |
 | `#file`, `#line`, `#function`, `#Preview` | — | 8 | covered | Literals |
 | `@Test`, `#expect`, `#Predicate` | Tests only (not analysed), none | 0 | n/a | none |
@@ -59,9 +59,9 @@ Fixture names are `Coverage<Name>.swift` unless stated. Mutation: `corpus` is `C
 | property observers `willSet`, `didSet` | none | 0 | n/a (covered anyway) | Wrappers, corpus |
 | `deinit` | — | 1 | covered | Declarations |
 | `weak`, `unowned`, `lazy var` | — | 11 | covered (not an effect) | Declarations |
-| stored closure properties | — | 256 | covered-io (call of a stored closure is an unknown callee) | Closures |
+| stored closure properties | — | 256 | covered-unknown (call of a stored closure is an unknown callee) | Closures |
 | closure parameters, `@escaping`, `@Sendable` | — | 140 | covered (effects of the argument, Koka style) | Closures |
-| closure parameter that is stored or escapes | — | few | covered-io (stored closure) | Closures |
+| closure parameter that is stored or escapes | — | few | covered-unknown (stored closure) | Closures |
 | function references as arguments (`g(f)`) | — | 680 | covered | Closures |
 | function-type typealiases | — | 8 | covered | Closures |
 | local types, local functions | — | 37 | covered (their bodies count in the enclosing declaration) | Declarations, corpus |
@@ -76,7 +76,7 @@ Fixture names are `Coverage<Name>.swift` unless stated. Mutation: `corpus` is `C
 | `associatedtype` | none | 0 | n/a | none |
 | `Sequence` algorithm (`map`) over a source sequence | none | 0 | gap (covered only by the callback union) | CbSequence |
 | subscripts taking closures | none | 0 | gap (closure parameter kinds of a subscript are not tracked) | none |
-| `inout` closure or `@autoclosure` parameter | — | few | covered-io for `@autoclosure` stored, else covered | Closures |
+| `inout` closure or `@autoclosure` parameter | — | few | covered-unknown for `@autoclosure` stored, else covered | Closures |
 
 ## Imprecision that is designed in
 

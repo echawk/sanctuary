@@ -41,6 +41,7 @@ public enum DiagnosticGroup: String, Sendable, Codable, CaseIterable {
     case undeclaredEffect = "UndeclaredEffect"
     case unknownCallee = "UnknownCallee"
     case unknownEffect = "UnknownEffect"
+    case invalidEffectName = "InvalidEffectName"
     case invalidAnnotation = "InvalidAnnotation"
     case missingEffectAnnotation = "MissingEffectAnnotation"
     case unannotatedProtocolRequirement = "UnannotatedProtocolRequirement"
@@ -57,8 +58,11 @@ public enum DiagnosticGroup: String, Sendable, Codable, CaseIterable {
     public var summary: String {
         switch self {
         case .undeclaredEffect: return "a call performs an effect the caller's annotation does not allow"
-        case .unknownCallee: return "a call to an unresolved function is assumed to perform .io"
-        case .unknownEffect: return "an annotation names an effect that is not declared"
+        case .unknownCallee: return "a call to an unresolved function is assumed to perform .unknown"
+        case .unknownEffect:
+            return
+                "an annotated function reaches .unknown from a protocol dispatch, a closure or an unmodelled construct"
+        case .invalidEffectName: return "an annotation names an effect that is not declared"
         case .invalidAnnotation: return "an @Pure or @Effects annotation is malformed"
         case .missingEffectAnnotation: return "a require_annotations declaration has no effect annotation"
         case .unannotatedProtocolRequirement:
@@ -84,12 +88,34 @@ public struct FunctionReport: Sendable, Codable {
     public var violations: [Violation]
 }
 
+/// One trusted fact the verdict depends on: an `unchecked:` function, an `assume:` entry or a catalog entry.
+public struct TrustAssumption: Sendable, Codable, Equatable {
+    /// `unchecked`, `assume` or `catalog`.
+    public var kind: String
+    /// The function (for `unchecked`) or the symbol (for `assume` and `catalog`).
+    public var symbolOrFunction: String
+    public var effects: [String]
+    public var reason: String
+    /// `file:line` for an `unchecked` function, `config` for an entry of `.sanctuary.yml`.
+    public var locOrConfig: String
+
+    enum CodingKeys: String, CodingKey {
+        case kind, effects, reason
+        case symbolOrFunction = "symbol_or_function"
+        case locOrConfig = "loc_or_config"
+    }
+}
+
 public struct TrustReport: Sendable, Codable {
     public var catalogEntries: [Config.CatalogEntry]
     public var userEffects: [String: [String]]
     public var unknownCallees: [String: Int]
     /// Built-in qualified entries with their reasons (the shipped catalog beyond bare names).
     public var builtinEntries: [Config.CatalogEntry] = Catalog.documented
+    /// Every assumption in the run: `unchecked` functions, `assume` and project `catalog` entries.
+    public var assumptions: [TrustAssumption] = []
+    /// The number of built-in catalog entries. They are trusted too, but are not listed one by one.
+    public var builtinEntryCount: Int = 0
 }
 
 public struct Report: Sendable, Codable {

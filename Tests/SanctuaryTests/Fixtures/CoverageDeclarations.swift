@@ -135,7 +135,7 @@ struct Adder {
         return base + n
     }
 }
-func callsAdder(_ a: Adder) -> Int { a(3) }  // expect[index]: clock; expect[syntactic]: clock, io
+func callsAdder(_ a: Adder) -> Int { a(3) }  // expect[index]: clock; expect[syntactic]: clock, unknown
 
 func localType() -> Int {  // expect: clock
     struct Local { func now() -> Int { Int(Date().timeIntervalSince1970) } }

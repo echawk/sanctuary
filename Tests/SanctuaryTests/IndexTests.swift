@@ -73,7 +73,7 @@ import Testing
             protocol Lonely { func call() }
             func probe(_ l: Lonely) { l.call() }
             """)
-        #expect(effects(r, "probe") == ["io"])
+        #expect(effects(r, "probe") == ["unknown"])
     }
 
     @Test func annotatedRequirementBoundsItsConformances() throws {
@@ -162,7 +162,7 @@ import Testing
             """)
         // `h.run()` is a stored closure: unknown. `f()` calls a parameter of function type: the closure passed in
         // is charged where it is written, so the call adds nothing.
-        #expect(effects(r, "probe") == ["io"])
+        #expect(effects(r, "probe") == ["unknown"])
         #expect(r.trust.unknownCallees.values.reduce(0, +) == 1)
     }
 
@@ -182,7 +182,7 @@ import Testing
 
     @Test func unknownFrameworkCallsAreNamedByQualifiedName() throws {
         let r = try report("func probe() -> String { NSHomeDirectory() }")
-        #expect(effects(r, "probe") == ["io"])
+        #expect(effects(r, "probe") == ["unknown"])
         #expect(r.trust.unknownCallees.keys.contains { $0.hasSuffix("NSHomeDirectory()") })
     }
 

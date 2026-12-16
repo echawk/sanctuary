@@ -123,7 +123,7 @@ private func inferred(_ r: Report, _ name: String) -> [String]? {
             """
         for (mode, got) in try violated(source) {
             // `resume()` is also `URLSessionTask.resume()`, so a name match cannot call it pure.
-            #expect(got == (mode == "index" ? [] : ["io"]), "\(mode)")
+            #expect(got == (mode == "index" ? [] : ["unknown"]), "\(mode)")
         }
     }
 

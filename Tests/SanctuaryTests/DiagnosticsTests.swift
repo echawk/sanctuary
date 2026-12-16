@@ -49,7 +49,7 @@ private func severities(
         let d = try #require(group(r, .unknownCallee).first)
         #expect(d.severity == .error)
         #expect(
-            d.message == "call to unknown function 'mystery(_:)' is assumed to perform '.io', but "
+            d.message == "call to unknown function 'mystery(_:)' is assumed to perform '.unknown', but "
                 + "'callsUnknown()' is declared @Pure")
         #expect(
             d.notes.map(\.message) == [
@@ -62,7 +62,7 @@ private func severities(
 
     @Test func unknownEffectAndInvalidAnnotationGroups() throws {
         let r = analyze("@Effects(.dbb)\nfunc f() {}\n@Effects(dbb)\nfunc g() {}\n")
-        let unknown = try #require(group(r, .unknownEffect).first)
+        let unknown = try #require(group(r, .invalidEffectName).first)
         #expect(unknown.message == "unknown effect '.dbb' on 'f()'")
         #expect(unknown.notes.map(\.message) == ["declare it with Effect(\"dbb\") or in .sanctuary.yml"])
         let invalid = try #require(group(r, .invalidAnnotation).first)

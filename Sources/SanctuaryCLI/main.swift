@@ -6,7 +6,10 @@ let usage = """
                            [--baseline file [--update-baseline]]
                            [--index-store dir | --build package [--target name]]
                            [-Werror group] [-Wwarning group] [-warnings-as-errors] [-suppress-warnings]
+                           [-strict-effects=minimal|targeted|complete]
                            <paths...>
+      sanctuary assumptions [--config f] [index options] [--all] <paths...>
+                          list the unchecked functions, assume and catalog entries a run rests on
       --index-store dir   resolve calls with the type facts in a Swift index store
       --build package     run `swift build` on the package, then use the index store it wrote
                           (<paths...> defaults to <package>/Sources)
@@ -33,6 +36,9 @@ struct Options {
     var scratch: String?
     var updateBaseline = false
     var printReport = false
+    var listAll = false
+    /// The level given by `-strict-effects=`; nil when the config file decides.
+    var strictEffects: StrictEffects?
     /// Diagnostic flags as typed, e.g. `-Werror`, `UndeclaredEffect`, `-suppress-warnings`.
     var diagnosticFlags: [String] = []
     var paths: [String] = []
@@ -66,7 +72,7 @@ func parseOptions(_ args: [String]) -> Options {
         "--scratch": \.scratch,
     ]
     let flags: [String: WritableKeyPath<Options, Bool>] = [
-        "--report": \.printReport, "--update-baseline": \.updateBaseline,
+        "--report": \.printReport, "--update-baseline": \.updateBaseline, "--all": \.listAll,
     ]
     var options = Options()
     var i = 0
@@ -75,6 +81,11 @@ func parseOptions(_ args: [String]) -> Options {
         if let parsed = diagnosticFlag(args, at: i) {
             options.diagnosticFlags += parsed.flags
             i = parsed.next
+            continue
+        }
+        if a.hasPrefix("-strict-effects=") {
+            options.strictEffects = strictLevel(a)
+            i += 1
             continue
         }
         if let key = valued[a] {
@@ -93,12 +104,26 @@ func parseOptions(_ args: [String]) -> Options {
         i += 1
     }
     if let p = options.buildPackage, options.paths.isEmpty { options.paths = [p + "/Sources"] }
+    requireValid(options)
+    return options
+}
+
+/// The level of a `-strict-effects=<level>` flag; any other level is a usage error.
+func strictLevel(_ flag: String) -> StrictEffects {
+    let level = String(flag.dropFirst("-strict-effects=".count))
+    guard let s = StrictEffects(rawValue: level) else {
+        fail("sanctuary: invalid -strict-effects level '\(level)'; use minimal, targeted or complete")
+    }
+    return s
+}
+
+/// Exits with the usage text when the options cannot be used together.
+func requireValid(_ options: Options) {
     if options.paths.isEmpty || (options.updateBaseline && options.baselinePath == nil)
         || (options.indexStore != nil && options.buildPackage != nil)
     {
         fail(usage)
     }
-    return options
 }
 
 /// The index store to read: the given one, or the result of building the package.
@@ -115,6 +140,7 @@ func loadInputs(_ options: Options) throws -> (Config, [SourceInput]) {
     } else if FileManager.default.fileExists(atPath: ".sanctuary.yml") {
         config = try Config.load(path: ".sanctuary.yml")
     }
+    if let level = options.strictEffects { config.strictEffects = level }
     let files = try FileWalker.swiftFiles(under: options.paths, ignore: config.ignore)
     let inputs = files.map { f -> SourceInput in
         guard let text = try? String(contentsOfFile: f, encoding: .utf8) else {
@@ -199,18 +225,60 @@ func printSummary(_ report: Report) {
                 + "\(unknown) unknown callee sites in \(report.trust.unknownCallees.count) APIs")
     }
     let checked = report.functions.filter { $0.declared != nil }.count
+    let warnings = report.diagnostics.filter { $0.severity == .warning }.count
     print(
         "sanctuary: \(report.functions.count) functions, \(checked) checked, "
-            + "\(report.violationCount) violations, \(report.parseErrors.count) parse errors")
+            + "\(report.violationCount) violations, \(warnings) warnings, "
+            + "\(report.parseErrors.count) parse errors")
 }
 
-func main() {
-    var args = Array(CommandLine.arguments.dropFirst())
+/// `sanctuary assumptions`: one line per assumption the run rests on, then the count. `--all` adds the built-in
+/// catalog entries.
+func printAssumptions(_ report: Report, all: Bool) {
+    func line(_ kind: String, _ symbol: String, _ effects: [String], _ reason: String, _ origin: String)
+        -> String
+    {
+        let shown = effects.isEmpty ? "[]" : "[" + effects.joined(separator: ", ") + "]"
+        return "\(origin): \(kind) '\(symbol)' effects=\(shown) reason: \(reason)"
+    }
+    for a in report.trust.assumptions {
+        print(line(a.kind, a.symbolOrFunction, a.effects, a.reason, a.locOrConfig))
+    }
+    var count = report.trust.assumptions.count
+    if all {
+        for e in Catalog.builtinListing() {
+            print(line("builtin", e.symbol, e.effects, e.reason ?? "shipped catalog", "builtin"))
+            count += 1
+        }
+    }
+    print("sanctuary: \(count) assumptions" + (all ? " (including built-in entries)" : ""))
+}
+
+/// `sanctuary assumptions`: analyses the paths and prints the assumptions. Never returns.
+func runAssumptions(_ args: [String]) -> Never {
+    let options = parseOptions(args)
+    do {
+        printAssumptions(try analyze(options), all: options.listAll)
+        exit(0)
+    } catch let usageError as DiagnosticOptions.UsageError {
+        fail(usageError.description)
+    } catch {
+        fail("sanctuary: \(error)")
+    }
+}
+
+func runOtherSubcommand(_ args: [String]) {
     if args.first == "dump-index", args.count >= 3 { dumpIndex(args) }
     if args == ["print-diagnostic-groups"] {
         for line in DiagnosticGroup.listing() { print(line) }
         exit(0)
     }
+    if args.first == "assumptions" { runAssumptions(Array(args.dropFirst())) }
+}
+
+func main() {
+    var args = Array(CommandLine.arguments.dropFirst())
+    runOtherSubcommand(args)
     guard args.first == "check" else { fail(usage) }
     args.removeFirst()
     let options = parseOptions(args)

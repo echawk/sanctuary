@@ -102,14 +102,14 @@ extension Solver {
         return out
     }
 
-    /// The read or write of a property with an unknown wrapper runs code the sources do not show: `.io`.
+    /// The read or write of a property with an unknown wrapper runs code the sources do not show: `.unknown`.
     func addUnknownWrapper(_ attrs: [String], name: String, at loc: SourceLoc, in f: FuncInfo) {
         for a in attrs {
             let display = "@\(a) property '\(name)'"
             let site = CallSite(
                 loc: loc, kind: .member, qualifier: nil, name: name, labels: nil, display: display)
             unknownCounts[display, default: 0] += 1
-            addIntrinsic(f, "io", Witness(site: site, via: nil, leaf: display, unknown: true))
+            addIntrinsic(f, "unknown", Witness(site: site, via: nil, leaf: display, unknown: true))
         }
     }
 }

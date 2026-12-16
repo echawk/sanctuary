@@ -2,9 +2,9 @@
 ///
 /// An annotated requirement is the bound: it alone is the target. An unannotated requirement of a
 /// `public`, `open` or `package` protocol may have conformances in modules we cannot see, so a call
-/// through it is `.io` (the worst case) and the call site gets a warning. An unannotated requirement of
-/// an internal, fileprivate or private protocol stands for the conformances found in the analysed
-/// files (`.io` only when there are none).
+/// through it is `.unknown` (the top effect: other modules may implement it) and the call site gets a
+/// warning. An unannotated requirement of an internal, fileprivate or private protocol stands for the
+/// conformances found in the analysed files (`.unknown` only when there are none).
 extension Solver {
     /// What a call through the requirements among a call's candidates resolves to.
     struct RequirementDispatch {
@@ -12,6 +12,8 @@ extension Solver {
         var targets: [FuncInfo]
         /// Effects of the call itself.
         var effects: [EffectName]
+        /// Why `.unknown` is among `effects`, when it is (see `Witness.origin`).
+        var origin: String?
     }
 
     /// `candidates` are the nodes a call may run: requirements plus implementations. Calls with no
@@ -22,18 +24,21 @@ extension Solver {
         _ candidates: [FuncInfo], at site: SourceLoc, nameBased: Bool
     ) -> RequirementDispatch {
         let reqs = candidates.filter { $0.kind == .requirement }
-        if reqs.isEmpty { return RequirementDispatch(targets: candidates, effects: []) }
+        if reqs.isEmpty { return RequirementDispatch(targets: candidates, effects: [], origin: nil) }
         let annotated = reqs.filter { $0.declared != nil }
-        if !annotated.isEmpty { return RequirementDispatch(targets: annotated, effects: []) }
+        if !annotated.isEmpty { return RequirementDispatch(targets: annotated, effects: [], origin: nil) }
         let others = candidates.filter { $0.kind != .requirement }
         if let open = reqs.first(where: { isOpenProtocol($0.typeName) }) {
             warnOnce(ProtocolDispatch.warning(at: site, requirement: open))
-            // The known implementations stay targets: `.io` does not cover `.clock` or `.mutableGlobal`.
-            return RequirementDispatch(targets: others, effects: ["io"])
+            // The known implementations stay targets: `.unknown` does not cover them, it is the top effect.
+            let origin = "unannotated requirement of public protocol '\(open.typeName ?? "?")'"
+            return RequirementDispatch(targets: others, effects: ["unknown"], origin: origin)
         }
         let implemented =
             nameBased ? reqs.contains { r in others.contains { implements($0, r) } } : !others.isEmpty
-        return RequirementDispatch(targets: others, effects: implemented ? [] : ["io"])
+        let origin = "unannotated requirement with no conformance in the analysed files"
+        return RequirementDispatch(
+            targets: others, effects: implemented ? [] : ["unknown"], origin: implemented ? nil : origin)
     }
 
     func isOpenProtocol(_ name: String?) -> Bool {
@@ -64,7 +69,7 @@ enum ProtocolDispatch {
     static func warning(at loc: SourceLoc, requirement r: FuncInfo) -> Diagnostic {
         let message =
             "call to '\(r.qualifiedName)' dispatches through unannotated requirement of public protocol "
-            + "'\(r.typeName ?? "?")'; assuming '.io'"
+            + "'\(r.typeName ?? "?")'; assuming '.unknown'"
         return Diagnostic(
             loc: loc, severity: .warning, message: message, group: .unannotatedProtocolRequirement,
             notes: [.init(loc: r.loc, message: "annotate the requirement with @Pure or @Effects(...)")])

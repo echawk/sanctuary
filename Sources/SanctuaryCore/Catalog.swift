@@ -203,6 +203,16 @@ public enum Catalog {
             if let v = extra[k] { return v }
             if let v = entries[k] { return v }
         }
+        let dotted = (qualifier.map { [$0] } ?? []) + [name]
+        return prefixAssumption(dotted.joined(separator: "."), extra: extra)
+    }
+
+    /// The effects of the first `assume` entry whose `Prefix*` pattern covers `name` (a qualified name).
+    static func prefixAssumption(_ name: String, extra: [String: [EffectName]]) -> [EffectName]? {
+        for (pattern, effects) in extra.sorted(by: { $0.key < $1.key })
+        where pattern.hasSuffix("*") && !pattern.hasSuffix(".*") {
+            if name.hasPrefix(pattern.dropLast()) { return effects }
+        }
         return nil
     }
 }
@@ -287,11 +297,22 @@ extension Catalog {
         if let v = extra[usr] { return v }
         guard !q.components.isEmpty else { return nil }
         let k = keys(for: q, extra: extra)
+        if let v = projectOrBuiltin(q, k, extra: extra) { return v }
+        return q.components.dropLast().contains(where: pureOwners.contains) ? [] : nil
+    }
+
+    /// The passes of `lookup(qualified:)` before the pure-owner fallback, in order: the project's exact and
+    /// wildcard entries, its `Prefix*` assumptions, the built-in exact entries, the overlays and the built-in
+    /// wildcards.
+    private static func projectOrBuiltin(_ q: QualifiedName, _ k: Keys, extra: [String: [EffectName]])
+        -> [EffectName]?
+    {
         for key in k.exact + k.wild { if let v = extra[key] { return v } }
+        if let v = prefixAssumption(q.components.joined(separator: "."), extra: extra) { return v }
         for key in k.exact { if let v = entries[key] { return v } }
         for key in k.overlay { if let v = extra[key] ?? entries[key] { return v } }
         for key in k.wild { if let v = entries[key] { return v } }
-        return q.components.dropLast().contains(where: pureOwners.contains) ? [] : nil
+        return nil
     }
 }
 

@@ -1,7 +1,7 @@
 import Foundation
 
 // Closure values: a call of a function-typed parameter adds nothing; the closure passed in is charged where it is
-// written. A stored closure, or one of unknown origin, is an unknown callee (`.io`).
+// written. A stored closure, or one of unknown origin, is an unknown callee (`.unknown`).
 
 func stamp() -> Int { Int(Date().timeIntervalSince1970) }  // expect: clock
 func one() -> Int { 1 }  // expect: pure
@@ -42,16 +42,16 @@ final class Store {
     var handler: () -> Int = { 0 }  // expect: pure
     let validator: (Int) -> Bool
     init(validator: @escaping (Int) -> Bool) { self.validator = validator }  // expect: pure
-    func run() -> Int { handler() }  // expect: io
-    func check(_ n: Int) -> Bool { validator(n) }  // expect: io
+    func run() -> Int { handler() }  // expect: unknown
+    func check(_ n: Int) -> Bool { validator(n) }  // expect: unknown
 }
 func escapes(_ body: @escaping () -> Int) -> Store {  // expect: pure
     let s = Store { _ in true }
     s.handler = body
     return s
 }
-func callsStored(_ s: Store) -> Int { s.handler() }  // expect: io
-func unknownOrigin(_ s: Store) -> Int {  // expect: io
+func callsStored(_ s: Store) -> Int { s.handler() }  // expect: unknown
+func unknownOrigin(_ s: Store) -> Int {  // expect: unknown
     let f = s.handler
     return f()
 }

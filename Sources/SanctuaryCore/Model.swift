@@ -74,6 +74,8 @@ final class FuncInfo {
     var params: [ParamInfo]
     var loc: SourceLoc
     var declared: Set<EffectName>?
+    /// The reason of an `unchecked:` annotation: the body is not checked, and callers see `declared`.
+    var unchecked: String?
     /// Spelling errors in annotations, reported as diagnostics.
     var annotationErrors: [(SourceLoc, String)] = []
     var calls: [CallSite] = []

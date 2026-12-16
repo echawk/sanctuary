@@ -1,3 +1,4 @@
+import Foundation
 import SwiftSyntax
 
 /// Call, operator and annotation recording for `Collector`, split out to keep the visitor readable.
@@ -6,18 +7,40 @@ extension Collector {
         let names = attrs.compactMap { $0.as(AttributeSyntax.self)?.attributeName.trimmedDescription }
         if names.contains(where: Self.sanctuaryAttributes.contains) {
             f.declared = nil  // an inner annotation replaces an outer one
+            f.unchecked = nil
         }
         for case .attribute(let a) in attrs {
             let attrName = a.attributeName.trimmedDescription
+            var args: [LabeledExprSyntax] = []
+            if case .argumentList(let list) = a.arguments { args = Array(list) }
             if attrName == "Pure" || attrName == "Sanctuary.Pure" {
                 f.declared = f.declared ?? []
+                for arg in args { addUnchecked(arg, of: f) }
             } else if attrName == "Effects" || attrName == "Sanctuary.Effects" {
                 var set = f.declared ?? []
-                if case .argumentList(let args) = a.arguments {
-                    for arg in args { addEffect(arg, to: &set, of: f) }
+                for arg in args {
+                    if arg.label?.text == "unchecked" {
+                        addUnchecked(arg, of: f)
+                    } else {
+                        addEffect(arg, to: &set, of: f)
+                    }
                 }
                 f.declared = set
             }
+        }
+    }
+
+    /// `unchecked: "reason"`: the body is not checked. An empty or non-literal reason is an error, and the
+    /// function is then checked as usual.
+    func addUnchecked(_ arg: LabeledExprSyntax, of f: FuncInfo) {
+        guard arg.label?.text == "unchecked" else { return }
+        let reason =
+            arg.expression.as(StringLiteralExprSyntax.self)?.representedLiteralValue?
+            .trimmingCharacters(in: .whitespaces) ?? ""
+        if reason.isEmpty {
+            f.annotationErrors.append((loc(arg), "'unchecked' requires a non-empty reason"))
+        } else {
+            f.unchecked = reason
         }
     }
 

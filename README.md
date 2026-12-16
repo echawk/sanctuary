@@ -28,7 +28,9 @@ accessors: put the attribute on the property, or on a `get`/`set` only for the c
 sanctuary check [--config .sanctuary.yml] [--json report.json] [--report]
                 [--baseline file [--update-baseline]]
                 [--index-store dir | --build package [--target name]] [--scratch dir]
-                [-Werror group] [-Wwarning group] [-warnings-as-errors] [-suppress-warnings] <paths...>
+                [-Werror group] [-Wwarning group] [-warnings-as-errors] [-suppress-warnings]
+                [-strict-effects=minimal|targeted|complete] <paths...>
+sanctuary assumptions [--config f] [index options] [--all] <paths...>
 sanctuary print-diagnostic-groups
 sanctuary dump-index <store> <files...>
 ```
@@ -48,6 +50,8 @@ sanctuary dump-index <store> <files...>
 | `-Wwarning group` | keep a group's warnings as warnings (repeatable; not for groups that are errors by default) |
 | `-warnings-as-errors` | turn every warning into an error |
 | `-suppress-warnings` | hide the remaining warnings (not combinable with `-Werror` or `-warnings-as-errors`) |
+| `-strict-effects=level` | `minimal`, `targeted` (default) or `complete`; the config key `strict_effects` is overridden by it (see "Unknown effects") |
+| `assumptions [--all]` | list every assumption the run rests on: `unchecked` functions, `assume` and `catalog` entries; `--all` adds the built-in catalog |
 
 Exit codes: 0 clean or warnings only, 1 at least one error, 2 usage error, parse error, or a missing or
 unreadable index (missing `libIndexStore.dylib`, failed build). Without `--index-store` or `--build` the run
@@ -62,9 +66,10 @@ group, which is what the severity flags and the baseline refer to.
 | Group | Default severity | Meaning |
 |---|---|---|
 | `UndeclaredEffect` | error | a call performs an effect that the caller's annotation does not allow |
-| `UnknownCallee` | error | a call to a function the checker cannot resolve is assumed to perform `.io` |
-| `UnknownEffect` | error | an annotation names an effect that is not declared |
-| `InvalidAnnotation` | error | an `@Pure` or `@Effects` annotation is malformed |
+| `UnknownCallee` | error | a call to a function the checker cannot resolve is assumed to perform `.unknown` (a warning under `minimal`) |
+| `UnknownEffect` | error | an annotated function reaches `.unknown` from a protocol dispatch, a closure of unknown origin or an unmodelled construct (a warning under `minimal`) |
+| `InvalidEffectName` | error | an annotation names an effect that is not declared |
+| `InvalidAnnotation` | error | an `@Pure` or `@Effects` annotation is malformed, or an `unchecked:` reason is empty |
 | `MissingEffectAnnotation` | warning | a declaration under `require_annotations` has no effect annotation; the note gives the fix |
 | `UnannotatedProtocolRequirement` | warning | a call goes through a public protocol requirement that has no annotation |
 | `ParseError` | error | the source does not parse |
@@ -84,6 +89,47 @@ require_annotations: ["Sources/Domain/**", "Sources/Server/**"]   # every declar
 werror: [UnannotatedProtocolRequirement]                          # warnings of these groups fail the run
 wwarning: [MissingEffectAnnotation]                               # keep these as warnings
 ```
+
+### Unknown effects (fail closed)
+
+`.unknown` is the top effect: it implies every effect. Lack of information is `.unknown`, never `.io`:
+an unknown callee, an unannotated public protocol requirement, a closure of unknown origin, an unmodelled
+construct. Only `@Effects(.unknown)` accepts it. `.io` means known I/O only (`readLine`, `Process`).
+
+`-strict-effects=<level>` (or `strict_effects:` in the config; the flag wins) chooses how strict that is:
+
+| Level | UnknownCallee and UnknownEffect | `require_annotations` | MissingEffectAnnotation |
+|---|---|---|---|
+| `minimal` | warnings | as configured | warning |
+| `targeted` (default) | errors in annotated functions | as configured | warning |
+| `complete` | errors in annotated functions | applies to every analysed file | error |
+
+Migrate with `targeted` and `--baseline`; `complete` is the goal. The level only sets the default severities:
+`werror`, `wwarning` and the other flags apply afterwards, so `-strict-effects=minimal -Werror UnknownCallee`
+re-raises those warnings.
+
+### Guarantee
+
+For every function annotated `@Pure` or `@Effects`, every effect reachable through analysed source is declared. The only assumptions are those in the trust report: catalog entries, `unchecked` annotations, `assume` entries and documented model limits.
+
+- **catalog entries** (`catalog:`, and the built-in catalog): a named API is trusted to perform the listed effects.
+- **`unchecked` annotations**: `@Pure(unchecked: "reason")` or `@Effects(.db, unchecked: "reason")`. The body is not
+  checked; callers see exactly the declared set. The reason is required and must not be empty.
+- **`assume` entries**: `assume:` in `.sanctuary.yml`, for a symbol the user vouches for, including C and FFI
+  symbols. `symbol` is a qualified name (`CGMP.__gmpz_add`), a USR, or a qualified name ending in `*`
+  (`CGMP.__gmpz_*`). `effects` and `reason` are required. They apply like catalog entries, with the same precedence.
+- **documented model limits**: the "Known limits" below.
+
+```yaml
+assume:
+  - symbol: CGMP.__gmpz_*
+    effects: []
+    reason: GMP arithmetic on values only
+```
+
+`sanctuary assumptions` prints every assumption of a run (`--all` adds the built-in catalog). The JSON trust report
+has the same list as `assumptions`. A violation whose effect path passes through an unchecked function or an
+assumption gets a note, `via assumption '<name>' (reason: <reason>)`.
 
 `require_annotations` checks functions, initialisers, deinitialisers, subscripts and the accessors of computed
 properties and observers. Stored-property initialisers, local functions and closures are not checked. A
@@ -127,9 +173,10 @@ Details, limits and the catalog format are in [`docs/index-store.md`](docs/index
 ## Effects
 
 `io` (umbrella over `fs`, `net`, `db`, `env`, `log`), `fs`, `net`, `db`, `clock`, `random`,
-`env`, `log`, `mutableGlobal`, `unsafe`. `a implies b` makes `a` a sub-effect of `b`:
-declaring `.net` covers a `.weather` call, not the other way round, and `.io` covers `fs`, `net`,
-`db`, `env` and `log`. Declare effects in source (`Effect("name", implies: [...])`) or in config.
+`env`, `log`, `mutableGlobal`, `unsafe`, and `unknown`, the top effect (see "Unknown effects").
+`a implies b` makes `a` a sub-effect of `b`: declaring `.net` covers a `.weather` call, not the other way round,
+and `.io` covers `fs`, `net`, `db`, `env` and `log`. Declare effects in source (`Effect("name", implies: [...])`)
+or in config.
 
 ## Configuration (`.sanctuary.yml`)
 
@@ -175,7 +222,7 @@ counted where it was made. Known origin means a function-typed parameter (also t
 local `let` bound to a closure literal or key path, and a local `let` bound to a function reference that
 resolves to a source function or a catalog entry. So a caller sees the effects of `g` plus the effects of
 its argument (effect polymorphism, Koka style). A stored closure, a local bound to an opaque expression,
-and a non-function-typed parameter called as a function stay unknown (`.io`).
+and a non-function-typed parameter called as a function stay unknown (`.unknown`).
 
 ## Async code
 
@@ -209,11 +256,11 @@ the protocol's access level:
 | Requirement | Protocol | Effects of the call |
 |---|---|---|
 | annotated `@Pure` / `@Effects(...)` | any | the annotation is the bound; each conformance is checked against it; no warning |
-| unannotated | `public`, `open` or `package` | `.io` (plus the conformances' effects found in the analysed files), and a warning at the call site |
-| unannotated | internal, `fileprivate` or `private` | the union of the known conformances and protocol-extension defaults; `.io` only when there are none |
+| unannotated | `public`, `open` or `package` | `.unknown` (plus the conformances' effects found in the analysed files), and a warning at the call site |
+| unannotated | internal, `fileprivate` or `private` | the union of the known conformances and protocol-extension defaults; `.unknown` only when there are none |
 
 The warning reads `call to 'Worker.work()' dispatches through unannotated requirement of public protocol
-'Worker'; assuming '.io'`, with the note `annotate the requirement with @Pure or @Effects(...)`. A public
+'Worker'; assuming '.unknown'`, with the note `annotate the requirement with @Pure or @Effects(...)`. A public
 protocol can be conformed to from modules the analysis cannot see, so the closed-world union would be
 unsound. A call on a concrete type (`Idle().work()`) is not a call through the protocol: it reaches that
 implementation only and is not warned. Syntactic mode cannot tell a concrete receiver from a protocol-typed
@@ -244,7 +291,7 @@ Coverage floor (CI gate): `SANCTUARY_FLOOR=90`.
 ## Known limits
 
 - Both modes: closures are attributed to the enclosing function; a stored closure, a closure read from a
-  property and any function value of unknown origin called as `f()` are `.io` (a closure parameter, a
+  property and any function value of unknown origin called as `f()` are `.unknown` (a closure parameter, a
   local bound to a closure or function reference, and a `callAsFunction` receiver are not: see
   "Closure values"). A framework callback into a user conformance is the union of the source
   implementations, filtered by conformance (see `docs/coverage.md`). Multiple violations of one effect in a
@@ -254,7 +301,7 @@ Coverage floor (CI gate): `SANCTUARY_FLOOR=90`.
 - Index mode: closed-world dispatch (only implementations in the analysed files are known; a
   conformance in another module is not); members the compiler synthesises for a source type
   (`rawValue`, `allCases`, memberwise and Codable members) are pure; local functions have no index
-  symbols, so their bodies count in the enclosing declaration; unknown frameworks are `.io`.
+  symbols, so their bodies count in the enclosing declaration; unknown frameworks are `.unknown`.
 - Syntactic mode: see `docs/index-store.md`; it is sound but imprecise for source callees and can
   miss framework property reads and framework calls hidden behind a same-named source method.
 

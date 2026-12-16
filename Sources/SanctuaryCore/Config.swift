@@ -10,8 +10,18 @@ import Yams
 ///       - symbol: WeatherClient.forecast
 ///         effects: [weather]         # [] means pure
 ///         reason: "wraps a weather REST API"
+///     assume:                       # trusted symbols, C/FFI included; every entry needs a reason
+///       - symbol: CGMP.__gmpz_*     # qualified name, USR, or a qualified name ending in `*`
+///         effects: []
+///         reason: "GMP arithmetic on values only"
 ///     ignore: ["**/Generated/**"]   # files that are not parsed
 ///     default_pure: ["Sources/Domain/**"]   # every function there is checked as @Pure
+///     require_annotations: ["Sources/Domain/**"]  # every declaration there needs an annotation
+///     werror: [UnknownCallee]       # warnings of these groups fail the run
+///     wwarning: [MissingEffectAnnotation]         # keep these groups' warnings as warnings
+///     strict_effects: targeted      # minimal | targeted | complete; the CLI flag wins
+///
+/// `include` is not implemented yet (decision 18 of `docs/design.md`).
 public struct Config: Sendable, Codable {
     public struct UserEffect: Sendable, Codable, Equatable {
         public var name: String
@@ -24,8 +34,22 @@ public struct Config: Sendable, Codable {
         public var reason: String?
     }
 
+    /// An `assume:` entry: a symbol the user vouches for. The reason is required.
+    public struct AssumeEntry: Sendable, Codable, Equatable {
+        public var symbol: String
+        public var effects: [String]
+        public var reason: String
+
+        public init(symbol: String, effects: [String], reason: String) {
+            self.symbol = symbol
+            self.effects = effects
+            self.reason = reason
+        }
+    }
+
     public var effects: [UserEffect]
     public var catalog: [CatalogEntry]
+    public var assume: [AssumeEntry]
     public var ignore: [String]
     public var defaultPure: [String]
     /// Globs of files whose declarations must carry an effect annotation (warning otherwise).
@@ -33,36 +57,43 @@ public struct Config: Sendable, Codable {
     /// Diagnostic group names: `werror` turns the warnings of a group into errors, `wwarning` reverts that.
     public var werror: [String]
     public var wwarning: [String]
+    /// The strict level: `minimal`, `targeted` (default) or `complete`. See `StrictEffects`.
+    public var strictEffects: StrictEffects
 
     enum CodingKeys: String, CodingKey {
-        case effects, catalog, ignore, werror, wwarning
+        case effects, catalog, assume, ignore, werror, wwarning
         case defaultPure = "default_pure"
         case requireAnnotations = "require_annotations"
+        case strictEffects = "strict_effects"
     }
 
     public init(
-        effects: [UserEffect] = [], catalog: [CatalogEntry] = [], ignore: [String] = [],
-        defaultPure: [String] = [], requireAnnotations: [String] = [], werror: [String] = [],
-        wwarning: [String] = []
+        effects: [UserEffect] = [], catalog: [CatalogEntry] = [], assume: [AssumeEntry] = [],
+        ignore: [String] = [], defaultPure: [String] = [], requireAnnotations: [String] = [],
+        werror: [String] = [], wwarning: [String] = [], strictEffects: StrictEffects = .targeted
     ) {
         self.effects = effects
         self.catalog = catalog
+        self.assume = assume
         self.ignore = ignore
         self.defaultPure = defaultPure
         self.requireAnnotations = requireAnnotations
         self.werror = werror
         self.wwarning = wwarning
+        self.strictEffects = strictEffects
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         effects = try c.decodeIfPresent([UserEffect].self, forKey: .effects) ?? []
         catalog = try c.decodeIfPresent([CatalogEntry].self, forKey: .catalog) ?? []
+        assume = try c.decodeIfPresent([AssumeEntry].self, forKey: .assume) ?? []
         ignore = try c.decodeIfPresent([String].self, forKey: .ignore) ?? []
         defaultPure = try c.decodeIfPresent([String].self, forKey: .defaultPure) ?? []
         requireAnnotations = try c.decodeIfPresent([String].self, forKey: .requireAnnotations) ?? []
         werror = try c.decodeIfPresent([String].self, forKey: .werror) ?? []
         wwarning = try c.decodeIfPresent([String].self, forKey: .wwarning) ?? []
+        strictEffects = try c.decodeIfPresent(StrictEffects.self, forKey: .strictEffects) ?? .targeted
     }
 
     public struct ConfigError: Error, CustomStringConvertible {
@@ -79,6 +110,14 @@ public struct Config: Sendable, Codable {
         for e in cfg.catalog where (e.reason ?? "").trimmingCharacters(in: .whitespaces).isEmpty {
             throw ConfigError(description: "catalog entry '\(e.symbol)' needs a reason")
         }
+        for e in cfg.assume {
+            if e.symbol.trimmingCharacters(in: .whitespaces).isEmpty {
+                throw ConfigError(description: "assume entry needs a symbol")
+            }
+            if e.reason.trimmingCharacters(in: .whitespaces).isEmpty {
+                throw ConfigError(description: "assume entry '\(e.symbol)' needs a reason")
+            }
+        }
         return cfg
     }
 
@@ -89,9 +128,27 @@ public struct Config: Sendable, Codable {
         return try parse(yaml: text)
     }
 
+    /// The project's assumptions as symbol -> effects: `catalog` entries first, then `assume` entries, so an
+    /// `assume` entry wins over a catalog entry for the same symbol. Both are looked up before the built-in catalog.
     var catalogMap: [String: [EffectName]] {
-        Dictionary(catalog.map { ($0.symbol, $0.effects) }, uniquingKeysWith: { $1 })
+        Dictionary(
+            catalog.map { ($0.symbol, $0.effects) } + assume.map { ($0.symbol, $0.effects) },
+            uniquingKeysWith: { $1 })
     }
+
+    /// The globs that require annotations: `["**"]` for every analysed file under `complete`.
+    var effectiveRequireAnnotations: [String] {
+        strictEffects == .complete ? ["**"] : requireAnnotations
+    }
+}
+
+/// How strict the checker is about unknown effects and annotations (decision 17).
+/// - `minimal`: UnknownCallee and UnknownEffect violations are warnings.
+/// - `targeted` (default): they are errors in annotated functions.
+/// - `complete`: `targeted`, plus `require_annotations` applies to every analysed file and
+///   MissingEffectAnnotation is an error.
+public enum StrictEffects: String, Sendable, Codable, CaseIterable {
+    case minimal, targeted, complete
 }
 
 /// Minimal glob: `*` and `**` both match any run of characters (including `/`),

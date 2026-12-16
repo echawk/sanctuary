@@ -2,7 +2,7 @@ import Foundation
 import SanctuaryCore
 import Testing
 
-/// Decision 16: a call through an unannotated requirement of a public protocol is `.io` and warned about;
+/// Decision 16: a call through an unannotated requirement of a public protocol is `.unknown` and warned about;
 /// through an internal one it is the union of the known conformances; an annotation bounds either.
 @Suite struct ProtocolDispatchTests {
     private func reports(_ source: String, indexOnly: Bool = false, syntacticOnly: Bool = false) throws -> [(
@@ -35,14 +35,14 @@ import Testing
                 func probe(_ w: Worker) { w.work() }
                 """
             for (mode, r) in try reports(source) {
-                #expect(inferred(r, "probe(_:)") == ["io"], "\(mode)")
+                #expect(inferred(r, "probe(_:)") == ["unknown"], "\(mode)")
                 let w = try #require(warnings(r).first, "\(mode)")
                 #expect(warnings(r).count == 1, "\(mode)")
                 #expect(w.loc.line == 4, "\(mode): the call site")
                 #expect(
                     w.message.hasPrefix(
                         "call to 'Worker.work()' dispatches through unannotated requirement of public protocol "
-                            + "'Worker'; assuming '.io'"), "\(mode): \(w.message)")
+                            + "'Worker'; assuming '.unknown'"), "\(mode): \(w.message)")
                 let hint = "annotate the requirement with @Pure or @Effects(...)"
                 #expect(w.notes.contains { $0.message == hint }, "\(mode)")
                 #expect(w.group == .unannotatedProtocolRequirement, "\(mode)")
@@ -60,7 +60,7 @@ import Testing
             """
         // swiftc needs -package-name for `package`, so only the syntactic mode runs here.
         for (mode, r) in try reports(source, syntacticOnly: true) {
-            #expect(inferred(r, "probe(_:)") == ["io"], "\(mode)")
+            #expect(inferred(r, "probe(_:)") == ["unknown"], "\(mode)")
             #expect(warnings(r).count == 1, "\(mode)")
         }
     }
@@ -72,7 +72,7 @@ import Testing
             func probe(_ w: Worker) { w.work() }
             """
         for (mode, r) in try reports(source) {
-            #expect(inferred(r, "probe(_:)") == ["clock", "io"], "\(mode)")
+            #expect(inferred(r, "probe(_:)") == ["clock", "unknown"], "\(mode)")
         }
     }
 
@@ -102,7 +102,7 @@ import Testing
             func probe(_ l: Lonely) { l.call() }
             """
         for (mode, r) in try reports(source) {
-            #expect(inferred(r, "probe(_:)") == ["io"], "\(mode)")
+            #expect(inferred(r, "probe(_:)") == ["unknown"], "\(mode)")
             #expect(warnings(r).isEmpty, "\(mode)")
         }
     }
@@ -132,7 +132,7 @@ import Testing
             """
         for (mode, r) in try reports(source, indexOnly: true) {
             #expect(inferred(r, "probe()") == [], "\(mode)")
-            #expect(inferred(r, "viaProtocol(_:)") == ["io", "log"], "\(mode)")
+            #expect(inferred(r, "viaProtocol(_:)") == ["log", "unknown"], "\(mode)")
             #expect(warnings(r).count == 1, "\(mode): only the call through the protocol")
         }
     }
@@ -159,7 +159,7 @@ import Testing
             func viaProtocol(_ g: Greeter) { g.greet() }
             """
         for (mode, r) in try reports(source) {
-            #expect(inferred(r, "viaProtocol(_:)") == ["io"], "\(mode)")
+            #expect(inferred(r, "viaProtocol(_:)") == ["unknown"], "\(mode)")
             #expect(warnings(r).count == 1, "\(mode)")
         }
     }

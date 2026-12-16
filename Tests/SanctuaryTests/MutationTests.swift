@@ -358,8 +358,8 @@ func runMutations(on source: String, mutants: [Mutant], mode: AnalysisMode = .sy
     }
 
     @Test func functionValuesOfUnknownOriginAreFlaggedAsUnknown() throws {
-        // Sound but imprecise: a value read from a property is `.io`, never the effect it hides.
+        // Sound but imprecise: a value read from a property is `.unknown`, never the effect it hides.
         let source = "struct H { var run: () -> Void }\n@Pure func probe(_ h: H) { let f = h.run; f() }"
-        #expect(syntactic(source) == ["io"])
+        #expect(syntactic(source) == ["unknown"])
     }
 }

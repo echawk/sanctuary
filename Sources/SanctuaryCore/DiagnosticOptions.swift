@@ -20,17 +20,22 @@ public struct DiagnosticOptions: Sendable, Equatable {
     }
 
     public var steps: [Step]
+    /// The strict level, which sets the severity of the groups before any step (decision 17).
+    public var strict: StrictEffects
 
-    public init(steps: [Step] = []) {
+    public init(steps: [Step] = [], strict: StrictEffects = .targeted) {
         self.steps = steps
+        self.strict = strict
     }
 
     /// The steps of a run. `flags` are the diagnostic flags as typed on the command line:
     /// `-Werror <group>`, `-Wwarning <group>`, `-warnings-as-errors` and `-suppress-warnings`.
+    /// The strict level comes from `config.strictEffects`; the caller sets it from the command line first.
     public static func make(config: Config, flags: [String]) throws -> DiagnosticOptions {
+        let strict = config.strictEffects
         var steps: [Step] = []
-        for name in config.werror { steps.append(try step("-Werror", name)) }
-        for name in config.wwarning { steps.append(try step("-Wwarning", name)) }
+        for name in config.werror { steps.append(try step("-Werror", name, strict)) }
+        for name in config.wwarning { steps.append(try step("-Wwarning", name, strict)) }
         var i = 0
         while i < flags.count {
             let flag = flags[i]
@@ -45,20 +50,30 @@ public struct DiagnosticOptions: Sendable, Equatable {
                 guard i + 1 < flags.count else {
                     throw UsageError(description: "error: \(flag) needs a diagnostic group")
                 }
-                steps.append(try step(flag, flags[i + 1]))
+                steps.append(try step(flag, flags[i + 1], strict))
                 i += 2
             default:
                 throw UsageError(description: "error: unknown diagnostic flag '\(flag)'")
             }
         }
-        let options = DiagnosticOptions(steps: steps)
+        let options = DiagnosticOptions(steps: steps, strict: strict)
         try options.checkConflicts()
         return options
     }
 
+    /// The severity of `group` before any flag, under the strict level. `minimal` makes the unknown-effect
+    /// groups warnings; `complete` makes a missing annotation an error.
+    public static func baseSeverity(of group: DiagnosticGroup, strict: StrictEffects) -> Diagnostic.Severity {
+        switch group {
+        case .unknownCallee, .unknownEffect: return strict == .minimal ? .warning : .error
+        case .missingEffectAnnotation: return strict == .complete ? .error : .warning
+        default: return group.defaultSeverity
+        }
+    }
+
     /// The severity of diagnostics of `group` after every step.
     public func severity(of group: DiagnosticGroup) -> Diagnostic.Severity {
-        steps.reduce(group.defaultSeverity) { state, step in
+        steps.reduce(Self.baseSeverity(of: group, strict: strict)) { state, step in
             switch step {
             case .warningsAsErrors: return .error
             case .werror(let g): return g == group ? .error : state
@@ -79,14 +94,14 @@ public struct DiagnosticOptions: Sendable, Equatable {
         }
     }
 
-    private static func step(_ flag: String, _ name: String) throws -> Step {
+    private static func step(_ flag: String, _ name: String, _ strict: StrictEffects) throws -> Step {
         guard let group = DiagnosticGroup(rawValue: name) else {
             let valid = DiagnosticGroup.allCases.map(\.rawValue).joined(separator: ", ")
             let message = "error: unknown diagnostic group '\(name)' for \(flag); valid groups: \(valid)"
             throw UsageError(description: message)
         }
         if flag == "-Werror" { return .werror(group) }
-        guard group.defaultSeverity == .warning else {
+        guard baseSeverity(of: group, strict: strict) == .warning else {
             let message = "error: \(flag) \(name): '\(name)' is an error by default and cannot be downgraded"
             throw UsageError(description: message)
         }

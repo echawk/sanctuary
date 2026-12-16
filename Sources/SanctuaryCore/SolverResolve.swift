@@ -1,25 +1,40 @@
 /// Name-based resolution of call sites and property accesses to call-graph nodes. No type facts exist
 /// yet, so every candidate with a matching name and labels is a target (a union, never a guess).
 extension Solver {
-    typealias Resolution = (targets: [FuncInfo], effects: [EffectName], unknown: Bool)
+    /// What a call resolves to. `origin` says why `.unknown` is among the effects when the callee is not
+    /// unknown (protocol dispatch).
+    struct Resolution {
+        var targets: [FuncInfo]
+        var effects: [EffectName]
+        var unknown: Bool
+        var origin: String?
 
-    /// Source targets, intrinsic effects from the catalog, and whether the callee is unknown.
+        init(_ targets: [FuncInfo], _ effects: [EffectName], _ unknown: Bool, _ origin: String?) {
+            self.targets = targets
+            self.effects = effects
+            self.unknown = unknown
+            self.origin = origin
+        }
+    }
+
+    /// Source targets, intrinsic effects from the catalog, whether the callee is unknown, and the origin of
+    /// any `.unknown` that is not an unknown callee.
     func resolve(_ site: CallSite, in f: FuncInfo) -> Resolution {
-        if site.alwaysPure { return ([], [], false) }
-        if let k = site.callback { return (callbackTargets(k), [], false) }
-        if site.labels != nil, callsClosureValue(site, in: f) { return ([], [], false) }
+        if site.alwaysPure { return Resolution([], [], false, nil) }
+        if let k = site.callback { return Resolution(callbackTargets(k), [], false, nil) }
+        if site.labels != nil, callsClosureValue(site, in: f) { return Resolution([], [], false, nil) }
         if site.sourceOnly {
             let cands = (byName[site.name] ?? []).filter {
                 $0.kind == .function && $0.accepts(site.labels ?? [])
             }
-            return (cands, [], false)
+            return Resolution(cands, [], false, nil)
         }
         if site.kind == .op {
-            // Operators are pure unless the source declares one; unknown ones are never `.io`.
+            // Operators are pure unless the source declares one; unknown ones are never `.unknown`.
             let cands = (byName[site.name] ?? []).filter {
                 $0.kind == .function && $0.accepts(site.labels ?? [])
             }
-            return (cands + callbackTargets(named: site.name, labels: nil), [], false)
+            return Resolution(cands + callbackTargets(named: site.name, labels: nil), [], false, nil)
         }
         let isTypeCall = site.kind == .bare && site.name.first?.isUppercase == true
         var (targets, matched) = candidates(site, in: f, isTypeCall: isTypeCall)
@@ -32,14 +47,14 @@ extension Solver {
         let hit = catalogHit(site, isTypeCall: isTypeCall)
         if let hit, !(site.kind == .bare && matched && !isTypeCall) { effects.append(contentsOf: hit) }
         let known = matched || hit != nil || !effects.isEmpty
-        if known || site.isReference { return (targets, effects, false) }
+        if known || site.isReference { return Resolution(targets, effects, false, dispatched.origin) }
         // `x(...)` on a value that has a `callAsFunction` runs it; the value may as well be a closure, so the call
         // stays unknown too.
         targets += (byName["callAsFunction"] ?? []).filter {
             $0.kind == .function && $0.accepts(site.labels ?? [])
         }
-        effects.append("io")
-        return (targets, effects, true)
+        effects.append("unknown")
+        return Resolution(targets, effects, true, nil)
     }
 
     private func catalogHit(_ site: CallSite, isTypeCall: Bool) -> [EffectName]? {

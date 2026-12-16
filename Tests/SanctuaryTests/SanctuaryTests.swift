@@ -89,9 +89,9 @@ private func fn(_ r: Report, _ name: String) -> FunctionReport {
     @Test func unknownCalleeIsImpure() throws {
         let r = try run("Unknown")
         let v = try #require(fn(r, "callsUnknown").violations.first)
-        #expect(v.effect == "io")
+        #expect(v.effect == "unknown")
         #expect(v.message.contains("call to unknown function 'mystery(_:)'"))
-        #expect(fn(r, "unknownNotCovered").violations.map(\.effect) == ["io"])
+        #expect(fn(r, "unknownNotCovered").violations.map(\.effect) == ["unknown"])
         #expect(r.trust.unknownCallees["mystery(_:)"] == 1)
     }
 

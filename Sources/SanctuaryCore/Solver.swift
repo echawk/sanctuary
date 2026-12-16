@@ -3,8 +3,12 @@ struct Witness {
     /// Callee function whose effect we inherit; nil when the call itself is the source.
     var via: FuncInfo?
     var leaf: String
-    /// The call is to an unknown callee that was assumed `.io`.
+    /// The call is to an unknown callee that was assumed `.unknown`.
     var unknown = false
+    /// Where `.unknown` comes from when it is not an unknown callee: protocol dispatch, an unmodelled construct.
+    var origin: String?
+    /// A property or global read or write, not a call: its violation is worded as an access.
+    var access = false
 }
 
 /// Builds the call graph from collected facts, infers effects to a fixpoint and checks declarations.
@@ -84,7 +88,7 @@ final class Solver {
                 let msg = "unknown effect '.\(e)' on '\(f.qualifiedName)'"
                 diagnostics.append(
                     .init(
-                        loc: f.loc, severity: .error, message: msg, group: .unknownEffect,
+                        loc: f.loc, severity: .error, message: msg, group: .invalidEffectName,
                         notes: [.init(loc: f.loc, message: hint)]))
             }
         }
@@ -111,13 +115,17 @@ final class Solver {
 
     /// Resolves one call site by name and records its edges and effects.
     func collectCall(_ site: CallSite, in f: FuncInfo) {
-        let (targets, effects, unknown) = resolve(site, in: f)
+        let resolved = resolve(site, in: f)
+        let unknown = resolved.unknown
         if unknown { unknownCounts[site.display, default: 0] += 1 }
-        for e in effects {
+        for e in resolved.effects {
             addIntrinsic(
-                f, e, Witness(site: site, via: nil, leaf: site.display, unknown: unknown && e == "io"))
+                f, e,
+                Witness(
+                    site: site, via: nil, leaf: site.display, unknown: unknown && e == "unknown",
+                    origin: unknown ? nil : resolved.origin))
         }
-        addEdge(f, site, targets)
+        addEdge(f, site, resolved.targets)
     }
 
     func collectProperty(_ ref: PropRef, in f: FuncInfo) {
@@ -146,7 +154,9 @@ final class Solver {
         for (name, l) in f.identRefs where !f.locals.contains(name) {
             if facts.globalVars.contains(name) || staticsHere.contains(name) {
                 let s = CallSite(loc: l, kind: .bare, qualifier: nil, name: name, labels: nil, display: name)
-                addIntrinsic(f, "mutableGlobal", Witness(site: s, via: nil, leaf: "mutable global '\(name)'"))
+                addIntrinsic(
+                    f, "mutableGlobal",
+                    Witness(site: s, via: nil, leaf: "mutable global '\(name)'", access: true))
             }
         }
         for (q, name, l) in f.memberRefs {
@@ -155,7 +165,8 @@ final class Solver {
                 let s = CallSite(
                     loc: l, kind: .member, qualifier: q, name: name, labels: nil, display: "\(q).\(name)")
                 addIntrinsic(
-                    f, "mutableGlobal", Witness(site: s, via: nil, leaf: "mutable static '\(q).\(name)'"))
+                    f, "mutableGlobal",
+                    Witness(site: s, via: nil, leaf: "mutable static '\(q).\(name)'", access: true))
             }
         }
     }
@@ -225,6 +236,8 @@ final class Solver {
     }
 
     private func violations(of f: FuncInfo, inferred: [EffectName]) -> [(Violation, Diagnostic)] {
+        // An unchecked body is an assumption the user owns (`unchecked:`): its body is not judged.
+        if f.unchecked != nil { return [] }
         var bounds: [(label: String, set: Set<EffectName>)] = []
         if let d = f.declared { bounds.append((f.pureByConfig ? "pure by config" : "declared", d)) }
         for r in requirements(for: f) {
@@ -257,20 +270,76 @@ final class Solver {
         let msg: String
         let group: DiagnosticGroup
         var notes = [path]
-        if w.unknown {
-            group = .unknownCallee
-            let what = "call to unknown function '\(callee)' is assumed to perform '.\(e)'"
-            msg = "\(what), but '\(f.qualifiedName)' is declared \(declared)"
-            let last = ch[ch.count - 1]
-            let hint = "add '\(last)' to the catalog in .sanctuary.yml if it has no effects"
-            notes.append(.init(loc: w.site.loc, message: hint))
+        if e == "unknown" {
+            let origin = unknownOrigin(f, e)
+            if origin.callee {
+                group = .unknownCallee
+                let what = "call to unknown function '\(origin.leaf)' is assumed to perform '.unknown'"
+                msg = "\(what), but '\(f.qualifiedName)' is declared \(declared)"
+                let hint = "add '\(origin.leaf)' to the catalog in .sanctuary.yml if it has no effects"
+                notes.append(.init(loc: w.site.loc, message: hint))
+            } else {
+                group = .unknownEffect
+                let reach = "reaches '.unknown' through '\(origin.leaf)' (\(origin.origin))"
+                msg = "'\(f.qualifiedName)' is declared \(declared) but \(reach)"
+            }
+        } else if w.access, w.via == nil {
+            group = .undeclaredEffect
+            msg =
+                "access to '\(w.site.display)' performs effect '.\(e)', "
+                + "but '\(f.qualifiedName)' is declared \(declared)"
         } else {
             group = .undeclaredEffect
             let what = "call to '\(callee)' performs effect '.\(e)'"
             msg = "\(what), but '\(f.qualifiedName)' is declared \(declared)"
         }
+        notes += assumptionNotes(f, e)
         let v = Violation(effect: e, loc: w.site.loc, chain: ch, message: msg)
         return (v, Diagnostic(loc: w.site.loc, severity: .error, message: msg, group: group, notes: notes))
+    }
+
+    /// Where `.unknown` of `f` comes from: whether the root is an unknown callee, its leaf, and the origin text.
+    /// Walks `via` links the way `chain` does, and stops at a declared callee, whose declaration is the origin.
+    func unknownOrigin(_ f: FuncInfo, _ e: EffectName) -> (callee: Bool, leaf: String, origin: String) {
+        var cur = f
+        var seen: Set<Int> = [f.id]
+        while let w = wit[cur.id]?[e] {
+            guard let g = w.via else {
+                return (w.unknown, w.leaf, w.origin ?? "unmodelled construct")
+            }
+            if g.declared != nil { return (false, g.qualifiedName, "declared with .unknown") }
+            if !seen.insert(g.id).inserted { break }
+            cur = g
+        }
+        return (false, f.qualifiedName, "unmodelled construct")
+    }
+
+    /// `via assumption` notes for the assumptions on an effect path: unchecked callees, and assume or catalog
+    /// entries that name the leaf.
+    func assumptionNotes(_ f: FuncInfo, _ e: EffectName) -> [Diagnostic.Note] {
+        var notes: [Diagnostic.Note] = []
+        var cur = f
+        var seen: Set<Int> = [f.id]
+        var leafLoc = f.loc
+        while let w = wit[cur.id]?[e] {
+            leafLoc = w.site.loc
+            guard let g = w.via else {
+                if let a = assumption(matching: w.leaf) {
+                    notes.append(assumptionNote(a.name, a.reason, at: leafLoc))
+                }
+                break
+            }
+            if let reason = g.unchecked {
+                notes.append(assumptionNote(g.qualifiedName, reason, at: w.site.loc))
+            }
+            if g.declared != nil || !seen.insert(g.id).inserted { break }
+            cur = g
+        }
+        return notes
+    }
+
+    private func assumptionNote(_ name: String, _ reason: String, at loc: SourceLoc) -> Diagnostic.Note {
+        .init(loc: loc, message: "via assumption '\(name)' (reason: \(reason))")
     }
 
     private func annotationText(_ set: Set<EffectName>) -> String {
@@ -280,7 +349,8 @@ final class Solver {
     // MARK: require_annotations
 
     private func needsAnnotation(_ f: FuncInfo) -> Bool {
-        guard f.hasBody, config.requireAnnotations.contains(where: { globMatches($0, f.loc.file) }) else {
+        guard f.hasBody, config.effectiveRequireAnnotations.contains(where: { globMatches($0, f.loc.file) })
+        else {
             return false
         }
         switch f.kind {
@@ -293,7 +363,7 @@ final class Solver {
     /// One warning per declaration without an annotation of its own or an inherited one. The accessors
     /// of one property or subscript are one declaration, so they share the warning.
     private func missingAnnotations() -> [Diagnostic] {
-        guard !config.requireAnnotations.isEmpty else { return [] }
+        guard !config.effectiveRequireAnnotations.isEmpty else { return [] }
         var declarations: [[FuncInfo]] = []
         var byOwner: [SourceLoc: Int] = [:]
         for f in facts.funcs where needsAnnotation(f) {
@@ -344,8 +414,10 @@ final class Solver {
         diagnostics.sort {
             ($0.loc.file, $0.loc.line, $0.loc.column) < ($1.loc.file, $1.loc.line, $1.loc.column)
         }
-        let trust = TrustReport(
+        var trust = TrustReport(
             catalogEntries: config.catalog, userEffects: userEffects, unknownCallees: unknownCounts)
+        trust.assumptions = assumptionList()
+        trust.builtinEntryCount = Catalog.entries.count
         var r = Report(functions: reports, trust: trust, diagnostics: diagnostics, parseErrors: [])
         if indexData != nil {
             r.index = IndexSummary(

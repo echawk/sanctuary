@@ -27,12 +27,24 @@ public struct Effect: Sendable, Hashable {
     public static let unsafe = Effect("unsafe")
     /// Umbrella: fs, net, db, env and log each imply it, so `@Effects(.io)` permits them all.
     public static let io = Effect("io")
+    /// The top effect: sanctuary could not determine the effects; implies every effect; only
+    /// `@Effects(.unknown)` accepts it.
+    public static let unknown = Effect("unknown")
 }
 
 /// The function performs no effects at all.
 @attached(peer)
 public macro Pure() = #externalMacro(module: "SanctuaryMacros", type: "PureMacro")
 
+/// The function is not checked: its body is skipped and callers see the empty set. `reason` is required.
+@attached(peer)
+public macro Pure(unchecked reason: String) = #externalMacro(module: "SanctuaryMacros", type: "PureMacro")
+
 /// The function performs at most the listed effects (transitively).
 @attached(peer)
 public macro Effects(_ effects: Effect...) = #externalMacro(module: "SanctuaryMacros", type: "EffectsMacro")
+
+/// The function is not checked: its body is skipped and callers see exactly the listed effects. `reason` is required.
+@attached(peer)
+public macro Effects(_ effects: Effect..., unchecked reason: String) =
+    #externalMacro(module: "SanctuaryMacros", type: "EffectsMacro")

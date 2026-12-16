@@ -182,7 +182,8 @@ extension Solver {
             loc: loc, kind: .member, qualifier: nil, name: o.name, labels: nil, display: display)
         if indexState.mutableVars.contains(o.usr) {
             addIntrinsic(
-                f, "mutableGlobal", Witness(site: site, via: nil, leaf: "mutable global '\(o.name)'"))
+                f, "mutableGlobal",
+                Witness(site: site, via: nil, leaf: "mutable global '\(o.name)'", access: true))
         }
         if case .property = use, let wrapped = indexState.wrappedUSRs[o.usr] {
             addUnknownWrapper(unknownWrapperAttributes(wrapped), name: o.name, at: loc, in: f)
@@ -205,16 +206,28 @@ extension Solver {
             if let hit = Catalog.lookup(qualified: qn, extra: extra, usr: o.usr) {
                 effects += hit
             } else if targets.isEmpty, effects.isEmpty {
-                effects.append("io")
+                effects.append("unknown")
                 unknown = true
                 unknownCounts[display, default: 0] += 1
             }
             targets += callbackTargets(external: qn, kindOfSymbol: o)
         }
-        for e in effects {
-            addIntrinsic(f, e, Witness(site: site, via: nil, leaf: display, unknown: unknown && e == "io"))
-        }
+        addCallEffects(effects, site, unknown: unknown, origin: dispatched.origin, in: f)
         addEdge(f, site, targets)
+    }
+
+    /// Records the intrinsic effects of one resolved callee. A `.unknown` is an unknown callee only when
+    /// `unknown` is set; otherwise it carries the origin the dispatch gave.
+    private func addCallEffects(
+        _ effects: [EffectName], _ site: CallSite, unknown: Bool, origin: String?,
+        in f: FuncInfo
+    ) {
+        for e in effects {
+            let w = Witness(
+                site: site, via: nil, leaf: site.display, unknown: unknown && e == "unknown",
+                origin: unknown ? nil : origin)
+            addIntrinsic(f, e, w)
+        }
     }
 
     /// Source nodes a callee may run: the symbol's own and those of everything that overrides it or
@@ -282,7 +295,7 @@ extension Solver {
                 || occs.contains { ($0.kind == .parameter || $0.isStorageLike) && $0.roles.contains(.read) }
             guard valueCall else { continue }
             unknownCounts[site.display, default: 0] += 1
-            addIntrinsic(owner, "io", Witness(site: site, via: nil, leaf: site.display, unknown: true))
+            addIntrinsic(owner, "unknown", Witness(site: site, via: nil, leaf: site.display, unknown: true))
         }
     }
 }

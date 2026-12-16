@@ -10,6 +10,8 @@ public struct EffectModel: Sendable {
         "io": [],
         "fs": ["io"], "net": ["io"], "db": ["io"], "env": ["io"], "log": ["io"],
         "clock": [], "random": [], "mutableGlobal": [], "unsafe": [],
+        // The top effect: `allows` makes it accept every effect, and only a declaration of it accepts it.
+        "unknown": [],
     ]
 
     public private(set) var implies: [EffectName: [EffectName]]
@@ -31,8 +33,11 @@ public struct EffectModel: Sendable {
         return out
     }
 
-    /// Whether a declaration of `declared` permits performing `e`.
+    /// Whether a declaration of `declared` permits performing `e`. `unknown` on the declared side permits
+    /// everything; performing `unknown` needs `unknown` on the declared side (fail closed, decision 17).
     public func allows(_ declared: Set<EffectName>, _ e: EffectName) -> Bool {
-        !up(e).isDisjoint(with: declared)
+        if declared.contains("unknown") { return true }
+        if e == "unknown" { return false }
+        return !up(e).isDisjoint(with: declared)
     }
 }
