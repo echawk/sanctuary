@@ -18,7 +18,6 @@ struct IndexOcc {
     var relations: [(usr: String, roles: SymbolRole)]
 
     var isDefinition: Bool { roles.contains(.definition) }
-    var isUse: Bool { !roles.isDisjoint(with: [.reference, .call, .read, .write]) }
 }
 
 public struct IndexStoreError: Error, CustomStringConvertible {
