@@ -64,9 +64,10 @@ enum ProtocolDispatch {
     static func warning(at loc: SourceLoc, requirement r: FuncInfo) -> Diagnostic {
         let message =
             "call to '\(r.qualifiedName)' dispatches through unannotated requirement of public protocol "
-            + "'\(r.typeName ?? "?")'; assuming '.io'\n"
-            + "note: annotate the requirement with @Pure or @Effects(...)"
-        return Diagnostic(loc: loc, severity: .warning, message: message)
+            + "'\(r.typeName ?? "?")'; assuming '.io'"
+        return Diagnostic(
+            loc: loc, severity: .warning, message: message, group: .unannotatedProtocolRequirement,
+            notes: [.init(loc: r.loc, message: "annotate the requirement with @Pure or @Effects(...)")])
     }
 }
 

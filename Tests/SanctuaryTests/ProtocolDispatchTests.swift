@@ -43,7 +43,9 @@ import Testing
                     w.message.hasPrefix(
                         "call to 'Worker.work()' dispatches through unannotated requirement of public protocol "
                             + "'Worker'; assuming '.io'"), "\(mode): \(w.message)")
-                #expect(w.message.contains("annotate the requirement with @Pure or @Effects(...)"), "\(mode)")
+                let hint = "annotate the requirement with @Pure or @Effects(...)"
+                #expect(w.notes.contains { $0.message == hint }, "\(mode)")
+                #expect(w.group == .unannotatedProtocolRequirement, "\(mode)")
                 #expect(w.rendered.contains(": warning: call to"), "\(mode)")
                 #expect(r.diagnostics.allSatisfy { $0.severity == .warning }, "a warning is not an error")
             }

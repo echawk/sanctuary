@@ -27,7 +27,9 @@ accessors: put the attribute on the property, or on a `get`/`set` only for the c
 ```sh
 sanctuary check [--config .sanctuary.yml] [--json report.json] [--report]
                 [--baseline file [--update-baseline]]
-                [--index-store dir | --build package [--target name]] [--scratch dir] <paths...>
+                [--index-store dir | --build package [--target name]] [--scratch dir]
+                [-Werror group] [-Wwarning group] [-warnings-as-errors] [-suppress-warnings] <paths...>
+sanctuary print-diagnostic-groups
 sanctuary dump-index <store> <files...>
 ```
 
@@ -42,15 +44,60 @@ sanctuary dump-index <store> <files...>
 | `--scratch dir` | writable directory for temporary files; default `<store>/../sanctuary-scratch` |
 | `--baseline file` | fail only on violations the file does not list |
 | `--update-baseline` | rewrite the baseline from the current violations and exit 0 |
+| `-Werror group` | turn the warnings of a diagnostic group into errors (repeatable) |
+| `-Wwarning group` | keep a group's warnings as warnings (repeatable; not for groups that are errors by default) |
+| `-warnings-as-errors` | turn every warning into an error |
+| `-suppress-warnings` | hide the remaining warnings (not combinable with `-Werror` or `-warnings-as-errors`) |
 
-Exit codes: 0 clean, 1 violations, 2 usage error, parse error, or a missing or unreadable index
-(missing `libIndexStore.dylib`, failed build). Without `--index-store` or `--build` the run
+Exit codes: 0 clean or warnings only, 1 at least one error, 2 usage error, parse error, or a missing or
+unreadable index (missing `libIndexStore.dylib`, failed build). Without `--index-store` or `--build` the run
 is purely syntactic and needs no build.
 
-Diagnostics use compiler style, `path:line:col: error: ...`, and name the call chain:
+## Diagnostics
+
+Diagnostics use compiler style, `path:line:col: <severity>: <message> [#<Group>]`, followed by notes
+(`path:line:col: note: ...`) that give the effect path and suggested fixes. Each diagnostic belongs to a
+group, which is what the severity flags and the baseline refer to.
+
+| Group | Default severity | Meaning |
+|---|---|---|
+| `UndeclaredEffect` | error | a call performs an effect that the caller's annotation does not allow |
+| `UnknownCallee` | error | a call to a function the checker cannot resolve is assumed to perform `.io` |
+| `UnknownEffect` | error | an annotation names an effect that is not declared |
+| `InvalidAnnotation` | error | an `@Pure` or `@Effects` annotation is malformed |
+| `MissingEffectAnnotation` | warning | a declaration under `require_annotations` has no effect annotation; the note gives the fix |
+| `UnannotatedProtocolRequirement` | warning | a call goes through a public protocol requirement that has no annotation |
+| `ParseError` | error | the source does not parse |
+
+`sanctuary print-diagnostic-groups` lists the groups with their default severity. Errors that are errors
+by default cannot be downgraded: `-Wwarning` on such a group is a usage error.
+
+Severity flags follow swiftc. The config keys `werror: [Group]` and `wwarning: [Group]` apply first, then
+the command-line flags in order; for each group the last one that names it wins, and `-warnings-as-errors`
+resets every group to error from that point on. `-suppress-warnings` drops the warnings that remain.
+`-suppress-warnings` with `-warnings-as-errors` or any `-Werror` is a usage error (exit 2).
+
+Config keys added for diagnostics:
+
+```yaml
+require_annotations: ["Sources/Domain/**", "Sources/Server/**"]   # every declaration there needs @Pure or @Effects
+werror: [UnannotatedProtocolRequirement]                          # warnings of these groups fail the run
+wwarning: [MissingEffectAnnotation]                               # keep these as warnings
+```
+
+`require_annotations` checks functions, initialisers, deinitialisers, subscripts and the accessors of computed
+properties and observers. Stored-property initialisers, local functions and closures are not checked. A
+declaration is covered when it has its own annotation, an inherited one (from its property or protocol
+requirement) or the `default_pure` config.
+
+Example output:
 
 ```text
-Sources/App/A.swift:7:26: error: 'outer()' is @Pure but performs .clock: outer() -> middle() -> inner() -> Date()
+Sources/App/A.swift:7:26: error: call to 'middle()' performs effect '.clock', but 'outer()' is declared @Pure [#UndeclaredEffect]
+Sources/App/A.swift:7:26: note: effect path: outer() -> middle() -> inner() -> Date()
+Sources/Domain/B.swift:3:6: warning: 'quantity()' has no effect annotation [#MissingEffectAnnotation]
+Sources/Domain/B.swift:3:6: note: inferred effects: none
+Sources/Domain/B.swift:3:6: note: insert '@Pure'
 ```
 
 Adopting on a legacy module: `--baseline sanctuary-baseline.json --update-baseline` records the

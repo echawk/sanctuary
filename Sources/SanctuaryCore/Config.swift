@@ -28,20 +28,30 @@ public struct Config: Sendable, Codable {
     public var catalog: [CatalogEntry]
     public var ignore: [String]
     public var defaultPure: [String]
+    /// Globs of files whose declarations must carry an effect annotation (warning otherwise).
+    public var requireAnnotations: [String]
+    /// Diagnostic group names: `werror` turns the warnings of a group into errors, `wwarning` reverts that.
+    public var werror: [String]
+    public var wwarning: [String]
 
     enum CodingKeys: String, CodingKey {
-        case effects, catalog, ignore
+        case effects, catalog, ignore, werror, wwarning
         case defaultPure = "default_pure"
+        case requireAnnotations = "require_annotations"
     }
 
     public init(
         effects: [UserEffect] = [], catalog: [CatalogEntry] = [], ignore: [String] = [],
-        defaultPure: [String] = []
+        defaultPure: [String] = [], requireAnnotations: [String] = [], werror: [String] = [],
+        wwarning: [String] = []
     ) {
         self.effects = effects
         self.catalog = catalog
         self.ignore = ignore
         self.defaultPure = defaultPure
+        self.requireAnnotations = requireAnnotations
+        self.werror = werror
+        self.wwarning = wwarning
     }
 
     public init(from decoder: Decoder) throws {
@@ -50,6 +60,9 @@ public struct Config: Sendable, Codable {
         catalog = try c.decodeIfPresent([CatalogEntry].self, forKey: .catalog) ?? []
         ignore = try c.decodeIfPresent([String].self, forKey: .ignore) ?? []
         defaultPure = try c.decodeIfPresent([String].self, forKey: .defaultPure) ?? []
+        requireAnnotations = try c.decodeIfPresent([String].self, forKey: .requireAnnotations) ?? []
+        werror = try c.decodeIfPresent([String].self, forKey: .werror) ?? []
+        wwarning = try c.decodeIfPresent([String].self, forKey: .wwarning) ?? []
     }
 
     public struct ConfigError: Error, CustomStringConvertible {
