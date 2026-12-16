@@ -1,0 +1,89 @@
+# Index-store mode
+
+`sanctuary check --index-store <dir>` or `--build <package>` replaces name-based call resolution
+with the compiler's own: the Swift index store written by a debug build.
+
+## Getting an index
+
+- `--build <package> [--target <name>]` runs `xcrun swift build --package-path <package> -c debug`
+  (no extra flags, so an up-to-date package is not rebuilt), then looks for the store the build
+  wrote: `<package>/.build/out`, `.build/debug/index/store` or `.build/<triple>/debug/index/store`,
+  newest first. Nothing in the package is modified; `.build` is where SwiftPM already writes.
+- `--index-store <dir>` uses a store you built yourself (`swiftc -index-store-path dir ...` or
+  `swift build -Xswiftc -index-store-path -Xswiftc dir`).
+- The reader is `libIndexStore.dylib` from the active toolchain: `xcrun --find swift`, then
+  `../lib/libIndexStore.dylib`. If it is missing the run fails with exit 2 and a message naming
+  the path it tried; `SANCTUARY_INDEXSTORE_LIB=/path` overrides it. Package dependency:
+  `swiftlang/indexstore-db`, pinned to a commit (`release/6.4.4`; the repository has no semver tags).
+  It needs macOS 14.
+- `<paths...>` must be the files that the build compiled. Files missing from the store are analysed
+  syntactically (summary line, `report.index.functionsSyntactic`).
+- Temporary files (IndexStoreDB's database, the demangler input) go under `--scratch`, by default
+  `<store>/../sanctuary-scratch`, and are removed after the run.
+- `sanctuary dump-index <store> <files>` prints every occurrence the store has for the files (name,
+  kind, roles, USR, relations). Use it to debug a resolution.
+
+## How calls are resolved
+
+1. Each file's occurrences are read from the store. A definition at a node's position (a function's
+   name, an accessor keyword, an `init`/`deinit` keyword, a property's name) gives the node its USR.
+2. Every occurrence with a call, read, write or function-reference role is attributed to its container
+   (`calledBy`, else `containedBy`), so calls that the syntax hides (string interpolation, `for in`,
+   literals, implicit accessor calls) are seen. Occurrences outside any known container are counted
+   (`occurrencesUnattributed`).
+3. The callee USR is expanded with every symbol that overrides it or implements it (`overrideOf`
+   relations, transitively) and mapped to nodes. Initialisers are not expanded.
+4. A callee with no source node is looked up in the catalog by qualified name, derived from the USR:
+   Swift USRs are demangled by the toolchain's `swift-demangle` in one batch; Objective-C and C USRs are
+   parsed (`c:objc(cs)NSFileManager(im)currentDirectoryPath` is `Foundation.FileManager.currentDirectoryPath`,
+   `NSTask` is `Foundation.Process`). No entry means unknown: `.io`, counted in the trust report.
+5. Calls the index does not record (a closure parameter called as `f()`, a stored closure) are found
+   syntactically and are unknown `.io`, except calls of local functions, whose bodies already count in
+   the enclosing declaration.
+
+## Catalog
+
+Keys are qualified names with or without the call signature: `Foundation.Date.init()`,
+`Foundation.FileManager.currentDirectoryPath`, `Swift.print(_:separator:terminator:)`. Lookup tries,
+in order, for each of the project's entries and then the built-in ones:
+
+1. exact: `Module.Type.member(sig)`, `Module.Type.member`, then with leading components dropped
+   (`Type.member(sig)`, `Type.member`), and for a free function `member(sig)`, `member`;
+2. the project's wildcards `Module.Type.*`, `Type.*` (nested types also match an enclosing type's wildcard);
+3. built-in member overlays that add an effect on any receiver (`.random`, `.now`, `.info`): the only
+   bare-name entries index mode consults, because they can only add effects;
+4. built-in wildcards: `Swift.*` is pure, apart from the exact and overlay entries above it (printing,
+   randomness, clocks, `CommandLine`, unsafe memory), and a list of pure owner types and protocols;
+5. a raw USR as the key (`s:...`, `c:...`) is checked first of all.
+
+Bare member-name entries (`.map`, `.count`) are the syntactic fallback only. The built-in entries that
+carry a reason are `Catalog.documented`. They appear next to the project's in the JSON trust report.
+
+## Dispatch
+
+- Protocol requirement call: nodes of all implementations and protocol-extension defaults found through
+  `overrideOf`. If the requirement is annotated, it alone is the target and each implementation is
+  checked against it. If it is unannotated and has no known implementation, `.io`.
+- Class method call: the method and all overrides in the analysed files.
+- A requirement of a protocol declared outside the sources (`Hashable.hash(into:)`) fans out to source
+  implementations; it adds the catalog's entry for the requirement, or `.io` when there is neither an
+  implementation nor an entry.
+- Memberwise and implicit initialisers have no node: construction edges to the type's stored-property
+  initialisers and `deinit`.
+
+## Unsoundness that remains
+
+- Closed world: only files you analyse contribute implementations.
+- A framework calling back into a source conformance (`sorted()` with a user `<`, `Codable` into a
+  custom `encode(to:)`) has no edge from the call site.
+- Local functions and closures have no index symbols; their effects are attributed to the enclosing
+  declaration (conservative for calls, but also for functions that are never called).
+- Compiler-synthesised members of source types are pure, including synthesised `encode(to:)`.
+- Unknown framework APIs are `.io`; catalog coverage of Foundation, NIO and Postgres is partial.
+
+## Syntactic mode, for comparison
+
+Resolves by base name and labels; unions all candidates. Misses a property read of an uncatalogued
+framework API (`fm.currentDirectoryPath`) and a framework call hidden behind a source method with
+the same name and labels (`handle.write(data)` with an unrelated `Cache.write(_:)`); both are caught in
+index mode (`UnsoundnessProbes`). Function values (`let f = Date.init; f()`) are `.io`, not their effect.

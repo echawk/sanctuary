@@ -250,7 +250,9 @@ final class Solver {
         if indexData != nil {
             r.index = IndexSummary(
                 functionsIndexed: indexState.functionsIndexed,
-                functionsSyntactic: facts.funcs.filter { $0.hasBody && !indexState.files.contains($0.loc.file) }.count,
+                functionsSyntactic: facts.funcs.filter {
+                    $0.hasBody && !indexState.files.contains($0.loc.file)
+                }.count,
                 occurrencesUnattributed: indexState.occurrencesUnattributed)
         }
         return r

@@ -213,20 +213,10 @@ private struct Job {
     var text: String
 }
 
-func runMutations(on source: String, mutants: [Mutant], mode: AnalysisMode = .syntactic) -> MutationOutcome {
-    let tree = Parser.parse(source: source)
-    guard let original = mode.analyze([source])[0] else {
-        var outcome = MutationOutcome()
-        outcome.misses.append("the unmutated corpus does not compile")
-        return outcome
-    }
+private func makeJobs(_ tree: SourceFileSyntax, original: Report, mutants: [Mutant]) -> [Job] {
     let finder = TargetFinder(tree: tree)
     finder.walk(tree)
     var jobs: [Job] = []
-    if mode == .index {
-        let out = original.functions.filter { $0.declared != nil && !$0.violations.isEmpty }
-        print("mutation[index]: excluded (violation in the unmutated corpus): \(out.map(\.name))")
-    }
     for target in finder.targets {
         guard
             let f = original.functions.first(where: {
@@ -244,6 +234,16 @@ func runMutations(on source: String, mutants: [Mutant], mode: AnalysisMode = .sy
             }
         }
     }
+    return jobs
+}
+
+func runMutations(on source: String, mutants: [Mutant], mode: AnalysisMode = .syntactic) -> MutationOutcome {
+    guard let original = mode.analyze([source])[0] else {
+        var outcome = MutationOutcome()
+        outcome.misses.append("the unmutated corpus does not compile")
+        return outcome
+    }
+    var jobs = makeJobs(Parser.parse(source: source), original: original, mutants: mutants)
     // Every mutant costs a swiftc run, so the default gate checks every third one (kinds cycle with a
     // period of 5 and 2, so all stay covered). SANCTUARY_MUTATION=full runs all of them.
     if mode == .index, ProcessInfo.processInfo.environment["SANCTUARY_MUTATION"] != "full" {
@@ -310,7 +310,10 @@ func runMutations(on source: String, mutants: [Mutant], mode: AnalysisMode = .sy
         """
 
     private func syntactic(_ source: String) -> Set<String> {
-        Set(analyzeSyntactic(source).functions.filter { $0.name.hasPrefix("probe") }.flatMap { $0.violations.map(\.effect) })
+        Set(
+            analyzeSyntactic(source).functions.filter { $0.name.hasPrefix("probe") }.flatMap {
+                $0.violations.map(\.effect)
+            })
     }
 
     private func violations(_ source: String, indexed: Bool) throws -> Set<String> {
@@ -329,7 +332,9 @@ func runMutations(on source: String, mutants: [Mutant], mode: AnalysisMode = .sy
     }
 
     @Test func propertyReadOfUnknownDeclarationIsIgnoredSyntactically() throws {
-        withKnownIssue("without type facts a property read of an API missing from the catalog is not an error") {
+        withKnownIssue(
+            "without type facts a property read of an API missing from the catalog is not an error"
+        ) {
             #expect(syntactic(Self.propertyRead) != [])
         }
     }

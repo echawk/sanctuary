@@ -1,30 +1,49 @@
 import Foundation
 
-/// `swift build` of a package with an index store, for `sanctuary check --build`.
+/// `swift build` of a package, then discovery of the index store that the build wrote, for
+/// `sanctuary check --build`.
+///
+/// Debug builds always write an index store; where depends on the SwiftPM build system, so the build
+/// is run with the package's normal flags (no flag changes, no rebuild of an up-to-date package) and
+/// the store is found afterwards.
 public enum IndexBuild {
-    /// Where the store of `package` goes: inside the package's own `.build`, so that nothing else in the
-    /// package is touched and a clean removes it.
-    public static func storePath(package: String) -> String {
-        URL(fileURLWithPath: package).standardizedFileURL.path + "/.build/sanctuary-index/store"
-    }
-
-    /// Builds `package` (optionally one `target`) in debug with `-index-store-path`, streaming the
-    /// compiler output to stderr. Returns the store path.
-    public static func build(package: String, target: String?, configuration: String = "debug") throws -> String {
-        let store = storePath(package: package)
-        try FileManager.default.createDirectory(atPath: store, withIntermediateDirectories: true)
+    /// Builds `package` (optionally one `target`), streaming compiler output to stderr, and returns the
+    /// store the build wrote.
+    public static func build(package: String, target: String?, configuration: String = "debug") throws
+        -> String
+    {
         var args = ["swift", "build", "--package-path", package, "-c", configuration]
         if let target { args += ["--target", target] }
-        args += ["-Xswiftc", "-index-store-path", "-Xswiftc", store]
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
-        p.arguments = args
-        p.standardOutput = FileHandle.standardError
-        do { try p.run() } catch { throw IndexStoreError(description: "cannot run swift build: \(error)") }
-        p.waitUntilExit()
-        guard p.terminationStatus == 0 else {
-            throw IndexStoreError(description: "swift build failed (exit \(p.terminationStatus)) in \(package)")
+        let r = try ToolRunner.run("/usr/bin/xcrun", args, echo: true)
+        guard r.status == 0 else {
+            throw IndexStoreError(description: "swift build failed (exit \(r.status)) in \(package)")
         }
-        return store
+        return try locateStore(package: package, configuration: configuration)
+    }
+
+    /// The most recently written index store under `<package>/.build`.
+    public static func locateStore(package: String, configuration: String = "debug") throws -> String {
+        let build = URL(fileURLWithPath: package).standardizedFileURL.appendingPathComponent(".build")
+        let fm = FileManager.default
+        var candidates = [
+            build.appendingPathComponent("out"),
+            build.appendingPathComponent("\(configuration)/index/store"),
+        ]
+        let triples = (try? fm.contentsOfDirectory(atPath: build.path)) ?? []
+        for t in triples.sorted() {
+            candidates.append(build.appendingPathComponent("\(t)/\(configuration)/index/store"))
+        }
+        let found: [(path: String, date: Date)] = candidates.compactMap { c in
+            let v5 = c.appendingPathComponent("v5").path
+            guard let date = try? fm.attributesOfItem(atPath: v5)[.modificationDate] as? Date else {
+                return nil
+            }
+            return (c.path, date)
+        }
+        guard let best = found.max(by: { $0.date < $1.date }) else {
+            throw IndexStoreError(
+                description: "no index store under \(build.path); build the package in debug first")
+        }
+        return best.path
     }
 }

@@ -140,6 +140,10 @@ final class Collector: SyntaxVisitor {
             f.declared = []
             f.pureByConfig = true
         }
+        if spec.kind == .function, let outer = funcStack.last {
+            f.parent = outer
+            outer.localFuncs.insert(spec.name)
+        }
         facts.funcs.append(f)
         funcStack.append(f)
     }

@@ -1,5 +1,6 @@
 import Foundation
-import SanctuaryCore
+
+@testable import SanctuaryCore
 
 /// Compiles a Swift snippet with `swiftc -index-store-path` and analyses it in index-store mode.
 ///
@@ -28,32 +29,21 @@ enum IndexHarness {
         """
 
     static func run(_ args: [String]) throws -> String {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
-        p.arguments = args
-        let out = Pipe()
-        p.standardOutput = out
-        p.standardError = out
-        try p.run()
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        guard p.terminationStatus == 0 else {
+        let r = try ToolRunner.run("/usr/bin/xcrun", args)
+        guard r.status == 0 else {
             throw NSError(
-                domain: "IndexHarness", code: Int(p.terminationStatus),
-                userInfo: [NSLocalizedDescriptionKey: String(decoding: data, as: UTF8.self)])
+                domain: "IndexHarness", code: Int(r.status), userInfo: [NSLocalizedDescriptionKey: r.output])
         }
-        return String(decoding: data, as: UTF8.self)
+        return r.output
     }
 
     /// Same text with the sanctuary attributes replaced by spaces.
     static func blanked(_ source: String) -> String {
         var text = source
-        for pattern in ["@Pure\\b", "@Effects\\([^)]*\\)"] {
-            let re = try! NSRegularExpression(pattern: pattern)
-            let ns = text as NSString
-            for m in re.matches(in: text, range: NSRange(location: 0, length: ns.length)).reversed() {
-                text = (text as NSString).replacingCharacters(
-                    in: m.range, with: String(repeating: " ", count: m.range.length))
+        for re in [/@Pure\b/, /@Effects\([^)]*\)/] {
+            for m in text.matches(of: re).reversed() {
+                let width = text.distance(from: m.range.lowerBound, to: m.range.upperBound)
+                text.replaceSubrange(m.range, with: String(repeating: " ", count: width))
             }
         }
         return text

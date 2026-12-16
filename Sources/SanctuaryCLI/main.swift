@@ -6,7 +6,7 @@ let usage = """
                            [--baseline file [--update-baseline]]
                            [--index-store dir | --build package [--target name]] <paths...>
       --index-store dir   resolve calls with the type facts in a Swift index store
-      --build package     run `swift build` on the package with an index store, then use it
+      --build package     run `swift build` on the package, then use the index store it wrote
                           (<paths...> defaults to <package>/Sources)
       --target name       with --build: build only that target
       --scratch dir       writable directory for temporary files (default: next to the index store)
@@ -140,27 +140,48 @@ func printDiagnostics(_ report: Report, options: Options) throws -> Bool {
     return other || !cmp.new.isEmpty
 }
 
+func dumpIndex(_ args: [String]) -> Never {
+    do {
+        let store = args[1]
+        let scratch = absolute(store + "/../sanctuary-scratch")
+        print(try IndexStoreLocator.dump(storePath: store, files: Array(args[2...]), scratch: scratch))
+        exit(0)
+    } catch { fail("sanctuary: \(error)") }
+}
+
+/// Runs the analysis, with type facts when an index store was given or built.
+func analyze(_ options: Options) throws -> Report {
+    let (config, inputs) = try loadInputs(options)
+    var handle: IndexHandle?
+    if let store = try indexStorePath(options) {
+        let scratch = absolute(options.scratch ?? store + "/../sanctuary-scratch")
+        handle = try IndexHandle.load(storePath: store, files: inputs.map(\.path), scratch: scratch)
+    }
+    return Analyzer.analyze(inputs, config: config, index: handle)
+}
+
+func printSummary(_ report: Report) {
+    if let ix = report.index {
+        let unknown = report.trust.unknownCallees.values.reduce(0, +)
+        print(
+            "sanctuary: index mode: \(ix.functionsIndexed) functions resolved by USR, "
+                + "\(ix.functionsSyntactic) syntactically (file not in the index), "
+                + "\(unknown) unknown callee sites in \(report.trust.unknownCallees.count) APIs")
+    }
+    let checked = report.functions.filter { $0.declared != nil }.count
+    print(
+        "sanctuary: \(report.functions.count) functions, \(checked) checked, "
+            + "\(report.violationCount) violations, \(report.parseErrors.count) parse errors")
+}
+
 func main() {
     var args = Array(CommandLine.arguments.dropFirst())
-    if args.first == "dump-index", args.count >= 3 {
-        do {
-            let store = args[1]
-            let scratch = absolute(store + "/../sanctuary-scratch")
-            print(try IndexStoreLocator.dump(storePath: store, files: Array(args[2...]), scratch: scratch))
-            exit(0)
-        } catch { fail("sanctuary: \(error)") }
-    }
+    if args.first == "dump-index", args.count >= 3 { dumpIndex(args) }
     guard args.first == "check" else { fail(usage) }
     args.removeFirst()
     let options = parseOptions(args)
     do {
-        let (config, inputs) = try loadInputs(options)
-        var handle: IndexHandle?
-        if let store = try indexStorePath(options) {
-            let scratch = absolute(options.scratch ?? store + "/../sanctuary-scratch")
-            handle = try IndexHandle.load(storePath: store, files: inputs.map(\.path), scratch: scratch)
-        }
-        let report = Analyzer.analyze(inputs, config: config, index: handle)
+        let report = try analyze(options)
         for d in report.parseErrors { print(d.rendered) }
         if !report.parseErrors.isEmpty { fail("sanctuary: \(report.parseErrors.count) parse errors") }
         let failed = try printDiagnostics(report, options: options)
@@ -170,17 +191,7 @@ func main() {
             enc.outputFormatting = [.prettyPrinted, .sortedKeys]
             try enc.encode(report).write(to: URL(fileURLWithPath: j))
         }
-        if let ix = report.index {
-            let unknown = report.trust.unknownCallees.values.reduce(0, +)
-            print(
-                "sanctuary: index mode: \(ix.functionsIndexed) functions resolved by USR, "
-                    + "\(ix.functionsSyntactic) syntactically (file not in the index), "
-                    + "\(unknown) unknown callee sites in \(report.trust.unknownCallees.count) APIs")
-        }
-        let checked = report.functions.filter { $0.declared != nil }.count
-        print(
-            "sanctuary: \(report.functions.count) functions, \(checked) checked, "
-                + "\(report.violationCount) violations, \(report.parseErrors.count) parse errors")
+        printSummary(report)
         exit(failed ? 1 : 0)
     } catch {
         fail("sanctuary: \(error)")

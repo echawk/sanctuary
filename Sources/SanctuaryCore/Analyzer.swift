@@ -40,6 +40,8 @@ public struct TrustReport: Sendable, Codable {
     public var catalogEntries: [Config.CatalogEntry]
     public var userEffects: [String: [String]]
     public var unknownCallees: [String: Int]
+    /// Built-in qualified entries with their reasons (the shipped catalog beyond bare names).
+    public var builtinEntries: [Config.CatalogEntry] = Catalog.documented
 }
 
 public struct Report: Sendable, Codable {

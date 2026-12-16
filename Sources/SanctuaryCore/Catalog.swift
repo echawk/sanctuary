@@ -58,6 +58,12 @@ public enum Catalog {
         for b in pureBare { d[b] = [] }
         for m in pureMembers { d[".\(m)"] = [] }
 
+        // The standard library is pure except for the entries below (printing, randomness, clocks,
+        // process state and unsafe memory); effectful members match first.
+        d["Swift.*"] = []
+        d["readLine"] = ["io"]
+        d["SystemRandomNumberGenerator.*"] = ["random"]
+
         // clock
         d["Date.init()"] = ["clock"]
         d["Date.init(timeIntervalSinceNow:)"] = ["clock"]
@@ -150,6 +156,7 @@ public enum Catalog {
             "withUnsafeMutableBufferPointer", "withUnsafeMutablePointer", "withUnsafePointer",
             "assumingMemoryBound", "bindMemory", "unsafeAddress", "unsafelyUnwrapped",
         ] { d[".\(m)"] = ["unsafe"] }
+        for (k, v) in documentedMap where d[k] == nil { d[k] = v }
         return d
     }()
 
@@ -190,7 +197,8 @@ extension Catalog {
             "RangeReplaceableCollection", "MutableCollection", "LazySequenceProtocol", "StringProtocol",
             "Equatable", "Hashable", "Comparable", "Numeric", "BinaryInteger", "FixedWidthInteger",
             "SignedInteger", "UnsignedInteger", "BinaryFloatingPoint", "FloatingPoint", "Strideable",
-            "AdditiveArithmetic", "SignedNumeric", "RawRepresentable", "Identifiable", "CustomStringConvertible",
+            "AdditiveArithmetic", "SignedNumeric", "RawRepresentable", "Identifiable",
+            "CustomStringConvertible",
             "Error", "Codable", "Encodable", "Decodable", "Encoder", "Decoder", "KeyedEncodingContainer",
             "KeyedDecodingContainer", "UnkeyedEncodingContainer", "UnkeyedDecodingContainer",
             "SingleValueEncodingContainer", "SingleValueDecodingContainer", "CodingKey", "CodingUserInfoKey",
@@ -203,12 +211,48 @@ extension Catalog {
             "Slice", "KeyValuePairs", "Mirror", "OptionSet", "SetAlgebra", "ExpressibleByStringLiteral",
             "ExpressibleByArrayLiteral", "ExpressibleByDictionaryLiteral", "ExpressibleByIntegerLiteral",
             "ExpressibleByFloatLiteral", "ExpressibleByBooleanLiteral", "ExpressibleByNilLiteral",
-            "TextOutputStream", "TextOutputStreamable", "LosslessStringConvertible", "Regex", "AnyRegexOutput",
-            "Substring", "RegexComponent", "Duration", "Comparison", "ISO8601DateFormatter", "MeasurementFormatter",
+            "TextOutputStream", "TextOutputStreamable", "LosslessStringConvertible", "Regex",
+            "AnyRegexOutput",
+            "Substring", "RegexComponent", "Duration", "Comparison", "ISO8601DateFormatter",
+            "MeasurementFormatter",
             "PropertyListEncoder", "PropertyListDecoder", "AttributedString", "PersonNameComponents",
             "URLRequest", "HTTPURLResponse", "URLResponse", "URLQueryItem", "CocoaError",
             "URLError", "POSIXError", "Calendar", "Locale", "TimeZone", "Date", "DateInterval",
         ])
+
+    /// The keys a qualified name is looked up under, most specific first.
+    private struct Keys {
+        var exact: [String] = []
+        var overlay: [String] = []
+        var wild: [String] = []
+    }
+
+    private static func keys(for q: QualifiedName, extra: [String: [EffectName]]) -> Keys {
+        let member = q.member
+        let owners = Array(q.components.dropLast())
+        var k = Keys()
+        for start in 0..<max(owners.count, 1) {
+            let base = (owners[start...] + [member]).joined(separator: ".")
+            if !q.signature.isEmpty { k.exact.append(base + q.signature) }
+            k.exact.append(base)
+        }
+        if owners.count == 1 {
+            // `Swift.print`: a free function qualified by its module.
+            if !q.signature.isEmpty { k.exact.append(member + q.signature) }
+            k.exact.append(member)
+        }
+        k.overlay = [".\(member)\(q.signature)", ".\(member)"].filter {
+            !(extra[$0] ?? entries[$0] ?? []).isEmpty
+        }
+        k.wild = (0..<owners.count).map { owners[$0...].joined(separator: ".") + ".*" }
+        // A nested type is covered by an entry for any enclosing type: `A.B.*` matches `A.B.C.member`.
+        if owners.count > 1 {
+            for end in stride(from: owners.count - 1, through: 1, by: -1) {
+                k.wild.append(owners[0..<end].joined(separator: ".") + ".*")
+            }
+        }
+        return k
+    }
 
     /// Effects of a symbol with qualified name `q`, or nil when the catalog has no entry.
     ///
@@ -216,31 +260,106 @@ extension Catalog {
     /// leading components dropped (`Type.member`). Order of the passes: the project's exact entries and
     /// wildcards, the built-in exact entries, member overlays that add effects to any receiver
     /// (`.random`, `.now`), built-in `Owner.*` wildcards, and finally the pure owners.
-    static func lookup(qualified q: QualifiedName, extra: [String: [EffectName]], usr: String) -> [EffectName]? {
+    static func lookup(qualified q: QualifiedName, extra: [String: [EffectName]], usr: String)
+        -> [EffectName]?
+    {
         if let v = extra[usr] { return v }
-        let comps = q.components
-        guard let member = comps.last else { return nil }
-        let owners = Array(comps.dropLast())
-        var exact: [String] = []
-        for start in 0..<max(owners.count, 1) {
-            let base = (owners[start...] + [member]).joined(separator: ".")
-            if !q.signature.isEmpty { exact.append(base + q.signature) }
-            exact.append(base)
-        }
-        if owners.count == 1 {
-            // `Swift.print`: a free function qualified by its module.
-            if !q.signature.isEmpty { exact.append(member + q.signature) }
-            exact.append(member)
-        }
-        let overlay = [".\(member)\(q.signature)", ".\(member)"].filter {
-            !(extra[$0] ?? entries[$0] ?? []).isEmpty
-        }
-        let wild = (0..<owners.count).map { owners[$0...].joined(separator: ".") + ".*" }
-        for k in exact + wild { if let v = extra[k] { return v } }
-        for k in exact { if let v = entries[k] { return v } }
-        for k in overlay { if let v = extra[k] ?? entries[k] { return v } }
-        for k in wild { if let v = entries[k] { return v } }
-        if owners.contains(where: pureOwners.contains) { return [] }
-        return nil
+        guard !q.components.isEmpty else { return nil }
+        let k = keys(for: q, extra: extra)
+        for key in k.exact + k.wild { if let v = extra[key] { return v } }
+        for key in k.exact { if let v = entries[key] { return v } }
+        for key in k.overlay { if let v = extra[key] ?? entries[key] { return v } }
+        for key in k.wild { if let v = entries[key] { return v } }
+        return q.components.dropLast().contains(where: pureOwners.contains) ? [] : nil
     }
+}
+
+// MARK: documented qualified entries
+
+extension Catalog {
+    /// Built-in entries keyed by qualified name, each with the reason it is trusted. They are merged into
+    /// `entries` and listed by `sanctuary check --json` next to the project's own catalog.
+    public static let documented: [Config.CatalogEntry] = [
+        .init(
+            symbol: "PostgresNIO.PostgresQuery.*", effects: [],
+            reason: "building a query value (SQL text and bindings); running it is a PostgresConnection call"),
+        .init(symbol: "PostgresNIO.PostgresBindings.*", effects: [], reason: "query bindings are values"),
+        .init(symbol: "PostgresNIO.PostgresRow.*", effects: [], reason: "decoding an already fetched row"),
+        .init(symbol: "PostgresNIO.PostgresCell.*", effects: [], reason: "decoding an already fetched cell"),
+        .init(symbol: "PostgresNIO.PostgresDataType.*", effects: [], reason: "type tags are values"),
+        .init(symbol: "PostgresNIO.PSQLError.*", effects: [], reason: "error values carry data only"),
+        .init(
+            symbol: "PostgresNIO.PostgresRowSequence.*", effects: ["db"],
+            reason: "iterating the sequence reads rows from the server"),
+        .init(symbol: "SQLKit.SQLQueryString.*", effects: [], reason: "building a query value"),
+        .init(symbol: "SQLKit.SQLRaw.*", effects: [], reason: "a raw SQL fragment is a value"),
+        .init(symbol: "SQLKit.SQLRow.*", effects: [], reason: "decoding an already fetched row"),
+        .init(
+            symbol: "Synchronization.Mutex.*", effects: [],
+            reason: "locking is synchronisation, not an observable effect"),
+        .init(
+            symbol: "Foundation.JSONSerialization.*", effects: [],
+            reason: "in-memory JSON (de)serialisation of values; no I/O"),
+        .init(
+            symbol: "NSDecimal.*", effects: [],
+            reason: "Decimal arithmetic and string conversion on values"),
+        .init(
+            symbol: "Foundation.NSDecimalNumber.*", effects: [], reason: "Decimal arithmetic on values"),
+        .init(
+            symbol: "Foundation.NSNumber.*", effects: [], reason: "boxed number conversions on values"),
+        .init(
+            symbol: "Foundation.NSRegularExpression.*", effects: [],
+            reason: "regular-expression matching on in-memory strings"),
+        .init(
+            symbol: "Foundation.ISO8601DateFormatter.*", effects: [],
+            reason: "date formatting and parsing on values (the current date comes from Date())"),
+        .init(
+            symbol: "Foundation.DateFormatter.*", effects: [],
+            reason: "date formatting on values; reads no clock"),
+        .init(
+            symbol: "Foundation.NumberFormatter.*", effects: [], reason: "number formatting on values"),
+        .init(
+            symbol: "Foundation.Data.*", effects: [],
+            reason: "in-memory bytes; the file initialisers are listed separately as .fs"),
+        .init(
+            symbol: "Foundation.URLComponents.*", effects: [], reason: "URL parsing and building on values"),
+        .init(
+            symbol: "Foundation.NSString.*", effects: [], reason: "string operations on values"),
+        .init(
+            symbol: "Foundation.NSArray.*", effects: [], reason: "collection operations on values"),
+        .init(
+            symbol: "Foundation.NSDictionary.*", effects: [], reason: "collection operations on values"),
+        .init(
+            symbol: "Foundation.NSCharacterSet.*", effects: [], reason: "character-set queries on values"),
+        .init(
+            symbol: "Foundation.CharacterSet.*", effects: [], reason: "character-set queries on values"),
+        .init(
+            symbol: "Foundation.NSError.*", effects: [], reason: "error values carry data only"),
+        .init(
+            symbol: "Foundation.NSLock.*", effects: [],
+            reason: "locking is synchronisation, not an observable effect"),
+        .init(
+            symbol: "Foundation.NSRecursiveLock.*", effects: [],
+            reason: "locking is synchronisation, not an observable effect"),
+        .init(
+            symbol: "Foundation.NSMutableString.*", effects: [], reason: "string operations on values"),
+        .init(
+            symbol: "Foundation.Bundle.*", effects: ["fs"],
+            reason: "locates and reads resources from disk"),
+        .init(
+            symbol: "Foundation.NSUUID.*", effects: ["random"],
+            reason: "creates random identifiers"),
+        .init(
+            symbol: "Foundation.NSDate.*", effects: ["clock"],
+            reason: "the Objective-C Date reads the clock for its default initialiser"),
+        .init(
+            symbol: "Foundation.NSTimeZone.*", effects: ["env"],
+            reason: "the system time zone is process environment"),
+        .init(
+            symbol: "Foundation.NSLocale.*", effects: ["env"],
+            reason: "the current locale is process environment"),
+    ]
+
+    static let documentedMap: [String: [EffectName]] = Dictionary(
+        documented.map { ($0.symbol, $0.effects) }, uniquingKeysWith: { $1 })
 }

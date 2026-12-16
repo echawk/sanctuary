@@ -37,6 +37,8 @@ final class IndexData {
     var names: [String: String] = [:]
     /// USR -> the type or protocol that declares it (the `childOf` relation of its definition).
     var parentOf: [String: String] = [:]
+    /// USRs of the structs, classes and enums defined in the sources.
+    var typeKinds: Set<String> = []
     /// Directory for temporary files of this run.
     var scratch = ""
 
@@ -56,6 +58,7 @@ final class IndexData {
                     subKind: occ.symbol.subKind, roles: occ.roles, relations: rels)
                 occurrences[key, default: []].append(o)
                 if o.isDefinition || occ.roles.contains(.declaration) {
+                    if [.struct, .class, .enum].contains(o.kind) { typeKinds.insert(o.usr) }
                     names[o.usr] = o.name
                     if let p = rels.first(where: { $0.roles.contains(.childOf) }) { parentOf[o.usr] = p.usr }
                     definitions[o.usr, default: []].append(key)
@@ -106,28 +109,13 @@ public enum IndexStoreLocator {
     /// Whether this machine can read index stores (tests skip when it cannot).
     public static var isAvailable: Bool { (try? libraryPath()) != nil }
 
-    static func run(_ tool: String, _ args: [String], input: String? = nil) throws -> String {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: tool)
-        p.arguments = args
-        let out = Pipe()
-        p.standardOutput = out
-        p.standardError = Pipe()
-        let inPipe = Pipe()
-        if input != nil { p.standardInput = inPipe }
-        do { try p.run() } catch {
-            throw IndexStoreError(description: "cannot run \(tool): \(error)")
-        }
-        if let input {
-            inPipe.fileHandleForWriting.write(Data(input.utf8))
-            try? inPipe.fileHandleForWriting.close()
-        }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        guard p.terminationStatus == 0 else {
+    /// Output of a tool that must succeed.
+    static func run(_ tool: String, _ args: [String]) throws -> String {
+        let r = try ToolRunner.run(tool, args)
+        guard r.status == 0 else {
             throw IndexStoreError(description: "\(tool) \(args.joined(separator: " ")) failed")
         }
-        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return r.output.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Loads the occurrences of `files` from the store at `storePath`. `scratch` holds the on-disk
@@ -158,10 +146,13 @@ extension IndexStoreLocator {
     public static func dump(storePath: String, files: [String], scratch: String) throws -> String {
         let data = try load(storePath: storePath, files: files, scratch: scratch)
         var lines: [String] = []
-        for (k, occs) in data.occurrences.sorted(by: { ($0.key.file, $0.key.line, $0.key.column) < ($1.key.file, $1.key.line, $1.key.column) }) {
+        for (k, occs) in data.occurrences.sorted(by: {
+            ($0.key.file, $0.key.line, $0.key.column) < ($1.key.file, $1.key.line, $1.key.column)
+        }) {
             for o in occs {
                 let rel = o.relations.map { "\($0.roles) \($0.usr)" }.joined(separator: "; ")
-                lines.append("\(k.line):\(k.column) \(o.name) \(o.kind)/\(o.subKind) \(o.roles) \(o.usr) [\(rel)]")
+                lines.append(
+                    "\(k.line):\(k.column) \(o.name) \(o.kind)/\(o.subKind) \(o.roles) \(o.usr) [\(rel)]")
             }
         }
         return lines.joined(separator: "\n")
@@ -208,7 +199,8 @@ public final class IndexHandle {
     /// `scratch` is a writable directory for temporary files; it is created when missing.
     public static func load(storePath: String, files: [String], scratch: String) throws -> IndexHandle {
         try FileManager.default.createDirectory(atPath: scratch, withIntermediateDirectories: true)
-        return IndexHandle(data: try IndexStoreLocator.load(storePath: storePath, files: files, scratch: scratch))
+        return IndexHandle(
+            data: try IndexStoreLocator.load(storePath: storePath, files: files, scratch: scratch))
     }
 }
 

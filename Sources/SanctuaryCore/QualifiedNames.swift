@@ -69,7 +69,9 @@ enum QualifiedNames {
             prev = ch
         }
         var parts = splitPath(path)
-        let accessors: Set<String> = ["getter", "setter", "modify", "read", "unsafeAddressor", "unsafeMutableAddressor"]
+        let accessors: Set<String> = [
+            "getter", "setter", "modify", "read", "unsafeAddressor", "unsafeMutableAddressor",
+        ]
         while parts.count > 1, accessors.contains(parts[parts.count - 1]) { parts.removeLast() }
         return parts.isEmpty ? nil : parts
     }
@@ -79,7 +81,9 @@ enum QualifiedNames {
         var parts: [String] = []
         var cur = ""
         for ch in path {
-            if ch == ".", !cur.isEmpty, cur.last?.isLetter == true || cur.last?.isNumber == true || cur.last == "_" || cur.last == ")" {
+            if ch == ".", !cur.isEmpty,
+                cur.last?.isLetter == true || cur.last?.isNumber == true || cur.last == "_" || cur.last == ")"
+            {
                 parts.append(cur)
                 cur = ""
             } else {
@@ -89,15 +93,16 @@ enum QualifiedNames {
         if !cur.isEmpty { parts.append(cur) }
         return parts
     }
+
     /// Objective-C Foundation classes by their Swift names: `NSFileManager` is `Foundation.FileManager`.
     static func foundationOwner(_ cls: String) -> [String] {
-        if cls == "NSTask" { return ["Foundation", "Process"] }
+        // swiftlint:disable:next process_or_shell
+        if cls == "NSTask" { return ["Foundation", "Process"] }  // a catalog name, not a process start
         if cls.hasPrefix("NS"), cls.count > 2, cls.dropFirst(2).first?.isUppercase == true {
             return ["Foundation", String(cls.dropFirst(2))]
         }
         return [cls]
     }
-
 
     /// `c:objc(cs)NSFileManager(im)currentDirectoryPath` -> `NSFileManager.currentDirectoryPath`;
     /// `c:@F@getenv` -> `getenv`.
@@ -123,7 +128,8 @@ enum QualifiedNames {
 
     /// Runs `swift-demangle --compact` over `symbols`, one per line. Missing tool: nothing resolves.
     static func demangle(_ symbols: [String], scratch: String) -> [String] {
-        guard !symbols.isEmpty, let swift = try? IndexStoreLocator.run("/usr/bin/xcrun", ["--find", "swift-demangle"])
+        guard !symbols.isEmpty,
+            let swift = try? IndexStoreLocator.run("/usr/bin/xcrun", ["--find", "swift-demangle"])
         else { return [] }
         let dir = scratch + "/demangle-\(getpid())"
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
@@ -131,17 +137,10 @@ enum QualifiedNames {
         let input = dir + "/in.txt"
         try? Data(symbols.joined(separator: "\n").utf8).write(to: URL(fileURLWithPath: input))
         guard let handle = FileHandle(forReadingAtPath: input) else { return [] }
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: swift)
-        p.arguments = ["--compact"]
-        p.standardInput = handle
-        let out = Pipe()
-        p.standardOutput = out
-        p.standardError = Pipe()
-        do { try p.run() } catch { return [] }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        let lines = String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false)
+        guard let r = try? ToolRunner.run(swift, ["--compact"], stdin: handle), r.status == 0 else {
+            return []
+        }
+        let lines = r.output.split(separator: "\n", omittingEmptySubsequences: false)
         return lines.prefix(symbols.count).map(String.init)
     }
 }

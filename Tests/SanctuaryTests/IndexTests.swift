@@ -1,6 +1,7 @@
 import Foundation
-@testable import SanctuaryCore
 import Testing
+
+@testable import SanctuaryCore
 
 /// Type-resolved analysis: every snippet is compiled with an index store, so these tests skip when the
 /// toolchain library or `swiftc` is missing.
@@ -10,7 +11,8 @@ import Testing
     }
 
     private func effects(_ r: Report, _ name: String) -> [String] {
-        r.functions.first { $0.name.hasPrefix(name + "(") || $0.name.contains("." + name + "(") }?.inferred ?? ["<missing>"]
+        r.functions.first { $0.name.hasPrefix(name + "(") || $0.name.contains("." + name + "(") }?.inferred
+            ?? ["<missing>"]
     }
 
     private func violated(_ r: Report) -> Set<String> {
@@ -190,7 +192,8 @@ import Testing
         let indexed = dir.appendingPathComponent("A.swift")
         try "func a() {}\n".write(to: indexed, atomically: true, encoding: .utf8)
         _ = try IndexHarness.run([
-            "swiftc", "-typecheck", "-module-name", "A", "-index-store-path", dir.path + "/store", indexed.path,
+            "swiftc", "-typecheck", "-module-name", "A", "-index-store-path", dir.path + "/store",
+            indexed.path,
         ])
         let handle = try IndexHandle.load(
             storePath: dir.path + "/store", files: [indexed.path], scratch: dir.path + "/scratch")
@@ -204,14 +207,22 @@ import Testing
         #expect(effects(r, "b") == ["clock"])
     }
 
-    @Test func buildPathIsInsideThePackage() {
-        #expect(IndexBuild.storePath(package: "/x/y/").hasSuffix("/x/y/.build/sanctuary-index/store"))
+    @Test func theBuildStoreIsFoundUnderDotBuild() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent(".build/sanctuary-index-tests/locate")
+        let fm = FileManager.default
+        try fm.createDirectory(
+            at: root.appendingPathComponent(".build/out/v5"), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        #expect(try IndexBuild.locateStore(package: root.path) == root.path + "/.build/out")
+        #expect(throws: IndexStoreError.self) { try IndexBuild.locateStore(package: root.path + "/missing") }
     }
 }
 
 @Suite struct QualifiedNameTests {
     @Test func clangUSRsBecomeOwnerAndMember() {
-        let objc = QualifiedNamesProbe.clang("c:objc(cs)NSFileManager(im)currentDirectoryPath", "currentDirectoryPath")
+        let objc = QualifiedNamesProbe.clang(
+            "c:objc(cs)NSFileManager(im)currentDirectoryPath", "currentDirectoryPath")
         #expect(objc == "Foundation.FileManager.currentDirectoryPath")
         #expect(QualifiedNamesProbe.clang("c:@F@getenv#*1C#", "getenv(_:)") == "getenv(_:)")
         #expect(QualifiedNamesProbe.clang("c:@S@stat", "stat") == "stat")
@@ -221,7 +232,10 @@ import Testing
     @Test func demangledNamesAreSplitIntoComponents() {
         let cases: [(String, String)] = [
             ("Foundation.Date.init() -> Foundation.Date", "Foundation.Date.init"),
-            ("Foundation.Date.timeIntervalSince1970.getter : Swift.Double", "Foundation.Date.timeIntervalSince1970"),
+            (
+                "Foundation.Date.timeIntervalSince1970.getter : Swift.Double",
+                "Foundation.Date.timeIntervalSince1970"
+            ),
             ("(extension in Swift):Swift.Collection.map<A>((A) -> B) -> [B]", "Swift.Collection.map"),
             ("static Swift.Int.+ infix(Swift.Int, Swift.Int) -> Swift.Int", "Swift.Int.+"),
             ("Swift.print(_: Any...) -> ()", "Swift.print"),
@@ -234,7 +248,8 @@ import Testing
 
     @Test func swiftUSRsAreDemangledByTheToolchain() {
         guard IndexStoreLocator.isAvailable else { return }
-        #expect(QualifiedNamesProbe.swiftUSR("s:10Foundation4DateVACycfc", "init()") == "Foundation.Date.init()")
+        #expect(
+            QualifiedNamesProbe.swiftUSR("s:10Foundation4DateVACycfc", "init()") == "Foundation.Date.init()")
         #expect(QualifiedNamesProbe.swiftUSR("s:Si", "Int") == "Swift.Int")
     }
 

@@ -80,6 +80,10 @@ final class FuncInfo {
     var ownerLoc: SourceLoc?
     /// Where the index records the definition, when that differs from `loc`.
     var defLoc: SourceLoc?
+    /// The function whose body declares this one (local functions); nil for members and globals.
+    var parent: FuncInfo?
+    /// Names of the local functions declared directly in this body.
+    var localFuncs: Set<String> = []
 
     init(
         id: Int, name: String, typeName: String?, kind: FuncKind, params: [ParamInfo],
