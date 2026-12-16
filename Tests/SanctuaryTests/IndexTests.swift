@@ -179,9 +179,9 @@ import Testing
     }
 
     @Test func unknownFrameworkCallsAreNamedByQualifiedName() throws {
-        let r = try report("func probe() -> String { Bundle.main.bundlePath }")
+        let r = try report("func probe() -> String { NSHomeDirectory() }")
         #expect(effects(r, "probe") == ["io"])
-        #expect(r.trust.unknownCallees.keys.contains { $0.hasSuffix("bundlePath") })
+        #expect(r.trust.unknownCallees.keys.contains { $0.hasSuffix("NSHomeDirectory()") })
     }
 
     @Test func filesMissingFromTheIndexFallBackToSyntacticAnalysis() throws {
