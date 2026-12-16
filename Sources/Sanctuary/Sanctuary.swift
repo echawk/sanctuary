@@ -1,0 +1,38 @@
+/// An effect a function may perform. Built-ins are listed below; declare your
+/// own in an extension so they stay visible and greppable:
+///
+///     extension Effect {
+///         static let weather = Effect("weather", implies: [.net])
+///     }
+///
+/// `implies` makes the new effect a sub-effect: `@Effects(.net)` covers a
+/// `.weather` call, but not the other way round.
+public struct Effect: Sendable, Hashable {
+    public let name: String
+    public let implies: [Effect]
+
+    public init(_ name: String, implies: [Effect] = []) {
+        self.name = name
+        self.implies = implies
+    }
+
+    public static let fs = Effect("fs", implies: [.io])
+    public static let net = Effect("net", implies: [.io])
+    public static let db = Effect("db", implies: [.io])
+    public static let env = Effect("env", implies: [.io])
+    public static let log = Effect("log", implies: [.io])
+    public static let clock = Effect("clock")
+    public static let random = Effect("random")
+    public static let mutableGlobal = Effect("mutableGlobal")
+    public static let unsafe = Effect("unsafe")
+    /// Umbrella: fs, net, db, env and log each imply it, so `@Effects(.io)` permits them all.
+    public static let io = Effect("io")
+}
+
+/// The function performs no effects at all.
+@attached(peer)
+public macro Pure() = #externalMacro(module: "SanctuaryMacros", type: "PureMacro")
+
+/// The function performs at most the listed effects (transitively).
+@attached(peer)
+public macro Effects(_ effects: Effect...) = #externalMacro(module: "SanctuaryMacros", type: "EffectsMacro")

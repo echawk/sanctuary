@@ -1,0 +1,105 @@
+public struct SourceLoc: Sendable, Hashable, Codable {
+    public var file: String
+    public var line: Int
+    public var column: Int
+}
+
+enum CallKind { case bare, member }
+
+struct CallSite {
+    var loc: SourceLoc
+    var kind: CallKind
+    /// Simple identifier receiver (`Date` in `Date.now`), when there is one.
+    var qualifier: String?
+    var name: String
+    /// nil for plain references such as `Date.now`; `"_"` for unlabeled arguments,
+    /// `"*"` for trailing closures (which match any parameter label).
+    var labels: [String]?
+    /// Source text used in diagnostics, e.g. `Date()`.
+    var display: String
+    /// Calls that are certainly pure and need no lookup (array literals, closures).
+    var alwaysPure = false
+    var isReference: Bool { labels == nil }
+}
+
+struct ParamInfo {
+    var label: String
+    var hasDefault: Bool
+    var variadic: Bool
+}
+
+enum FuncKind { case function, initializer, requirement }
+
+final class FuncInfo {
+    let id: Int
+    var name: String
+    var typeName: String?
+    var kind: FuncKind
+    var params: [ParamInfo]
+    var loc: SourceLoc
+    var declared: Set<EffectName>?
+    /// Spelling errors in annotations, reported as diagnostics.
+    var annotationErrors: [(SourceLoc, String)] = []
+    var calls: [CallSite] = []
+    var identRefs: [(name: String, loc: SourceLoc)] = []
+    var memberRefs: [(qualifier: String, name: String, loc: SourceLoc)] = []
+    var locals: Set<String> = []
+    var hasBody: Bool
+    var pureByConfig = false
+
+    init(
+        id: Int, name: String, typeName: String?, kind: FuncKind, params: [ParamInfo],
+        loc: SourceLoc, hasBody: Bool
+    ) {
+        self.id = id
+        self.name = name
+        self.typeName = typeName
+        self.kind = kind
+        self.params = params
+        self.loc = loc
+        self.hasBody = hasBody
+    }
+
+    var labels: [String] { params.map(\.label) }
+
+    var qualifiedName: String {
+        let base = typeName.map { "\($0).\(name)" } ?? name
+        return base + "(" + params.map { $0.label == "_" ? "_:" : "\($0.label):" }.joined() + ")"
+    }
+
+    /// Whether a call with `labels` can bind to this declaration.
+    func accepts(_ call: [String]) -> Bool {
+        func go(_ ci: Int, _ pi: Int) -> Bool {
+            if ci == call.count {
+                return params[pi...].allSatisfy { $0.hasDefault || $0.variadic }
+            }
+            guard pi < params.count else { return false }
+            let p = params[pi]
+            let l = call[ci]
+            if l == p.label || l == "*" {
+                if go(ci + 1, pi + 1) { return true }
+                if p.variadic, go(ci + 1, pi) { return true }
+            }
+            if p.hasDefault, go(ci, pi + 1) { return true }
+            return false
+        }
+        return go(0, 0)
+    }
+}
+
+struct FileFacts {
+    var path: String
+    var funcs: [FuncInfo] = []
+    var userEffects: [EffectName: [EffectName]] = [:]
+}
+
+struct ProgramFacts {
+    var funcs: [FuncInfo] = []
+    var typeNames: Set<String> = []
+    var enumCases: Set<String> = []
+    var conforms: [String: Set<String>] = [:]
+    var userEffects: [EffectName: [EffectName]] = [:]
+    var globalVars: Set<String> = []
+    var staticVars: [String: Set<String>] = [:]
+    var effectDeclLocs: [EffectName: SourceLoc] = [:]
+}
