@@ -1,0 +1,10 @@
+# SwiftLint for the sanctuary package (docs/swift-quality.md). Shared rules and the banned
+# constructs come from the repo-root .swiftlint.yml; run in strict mode from this folder.
+
+parent_config: ../../.swiftlint.yml
+
+included:
+  - Sources
+  - Tests
+excluded:
+  - .build
