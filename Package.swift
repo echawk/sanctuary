@@ -11,7 +11,8 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/swiftlang/swift-syntax.git", exact: "604.0.0"),
-        .package(url: "https://github.com/jpsim/Yams.git", exact: "6.2.2"),
+        // "from", not "exact": a host package may pin a newer Yams, and SwiftPM needs one version across a path dependency.
+        .package(url: "https://github.com/jpsim/Yams.git", from: "6.2.2"),
         // Not semver-tagged: pinned to the release/6.4.4 commit that matches the toolchain.
         .package(
             url: "https://github.com/swiftlang/indexstore-db.git",
