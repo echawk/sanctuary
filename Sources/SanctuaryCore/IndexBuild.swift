@@ -21,14 +21,15 @@ public enum IndexBuild {
         return try locateStore(package: package, configuration: configuration)
     }
 
-    /// The most recently written index store under `<package>/.build`.
+    /// The index store a debug build of `<package>` wrote: the newest per-configuration store, else `.build/out`.
     public static func locateStore(package: String, configuration: String = "debug") throws -> String {
         let build = URL(fileURLWithPath: package).standardizedFileURL.appendingPathComponent(".build")
         let fm = FileManager.default
-        var candidates = [
-            build.appendingPathComponent("out"),
-            build.appendingPathComponent("\(configuration)/index/store"),
-        ]
+        // The per-configuration stores come first. `.build/out` (the swiftbuild backend's shared folder) is
+        // written by every configuration and sanitizer build and keeps the old units of a file after it
+        // changes; the index unions all units of a file, so stale ones put symbols at positions that no
+        // longer exist and calls look unresolved.
+        var candidates = [build.appendingPathComponent("\(configuration)/index/store")]
         let triples = (try? fm.contentsOfDirectory(atPath: build.path)) ?? []
         for t in triples.sorted() {
             candidates.append(build.appendingPathComponent("\(t)/\(configuration)/index/store"))
@@ -40,10 +41,10 @@ public enum IndexBuild {
             }
             return (c.path, date)
         }
-        guard let best = found.max(by: { $0.date < $1.date }) else {
-            throw IndexStoreError(
-                description: "no index store under \(build.path); build the package in debug first")
-        }
-        return best.path
+        if let best = found.max(by: { $0.date < $1.date }) { return best.path }
+        let shared = build.appendingPathComponent("out")
+        if fm.fileExists(atPath: shared.appendingPathComponent("v5").path) { return shared.path }
+        throw IndexStoreError(
+            description: "no index store under \(build.path); build the package in debug first")
     }
 }

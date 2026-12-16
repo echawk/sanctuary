@@ -1,0 +1,97 @@
+# Coverage of the Swift constructs a real-world codebase uses
+
+The counts come from `grep` over the app, server and package sources of a real-world Swift codebase
+(approximate: a count is the number of lines that mention the construct). Every row with a fixture is
+run in both modes by `CoverageTests`; the fixture's declarations carry their expected effects in a
+trailing `// expect:` comment (`expect[index]:` and `expect[syntactic]:` for a mode that differs).
+Constructs that run code the syntax does not show are also in the mutation corpus
+(`Fixtures/CoverageCorpus.swift`): an effect inserted in the body of the callback, accessor, builder or
+initialiser must reach its `@Pure` drivers, in both modes (`MutationCallbackTests`, `MutationTests`).
+
+Status: `covered` means the effects are tracked; `covered-io` means the construct is not modelled and is
+reported as an unknown callee (`.io`), never as pure; `gap` means a known hole; `n/a` means a real-world codebase does not
+use it (a fixture exists when the construct is cheap to model, shown in the last column).
+
+Fixture names are `Coverage<Name>.swift` unless stated. Mutation: `corpus` is `CoverageCorpus.swift`.
+
+| Construct | Example | Uses | Status | Fixture / mutation |
+|---|---|---|---|---|
+| `@propertyWrapper` definition | none | 0 | n/a (covered anyway) | Wrappers, corpus |
+| property wrapper accessors and `init(wrappedValue:)` | none in source | 0 | covered | Wrappers, corpus |
+| `$name` projected value | none | 0 | covered | Wrappers, corpus |
+| framework wrappers (`@State`, `@Environment`, `@Bindable`, ArgumentParser `@Option`) | — | 776 | covered (listed as pure) | SwiftUI |
+| unlisted wrapper (`@AppStorage`) | none seen | 0 | covered-io (unknown callee at each use) | Wrappers |
+| `@Observable`, `@ObservationIgnored` | — | 56 | covered | Wrappers |
+| `@MainActor`, `nonisolated`, actors | — | 119 | covered (isolation is not an effect) | Declarations, Async (not a Coverage fixture) |
+| `@TaskLocal` | none | 0 | n/a (covered anyway) | Wrappers |
+| `@resultBuilder` definition and use | none | 0 | n/a (covered anyway) | Builders, corpus |
+| SwiftUI `ViewBuilder` bodies | — | ~600 | covered-io (framework unknown) | SwiftUI |
+| `#if`, `#elseif`, `#else`, `canImport`, `os()` | — | 55 | covered (inactive branch read syntactically) | Conditional |
+| `#file`, `#line`, `#function`, `#Preview` | — | 8 | covered | Literals |
+| `@Test`, `#expect`, `#Predicate` | Tests only (not analysed), none | 0 | n/a | none |
+| macro declarations | — | 4 | covered (the declaration has no body) | none |
+| key path expression `\T.p`, `\.p` | — | 760 | covered (property reads charged where written) | KeyPaths |
+| `KeyPath<>` / `WritableKeyPath<>` parameter | — | 4 | covered (read through a subscript: pure) | KeyPaths |
+| key path as function (`map(\.p)`) | — | ~300 | covered | KeyPaths |
+| `some` / `any` types | — | 1105 | covered | Declarations |
+| generic functions, `where` clauses | — | 112 | covered | Declarations |
+| `rethrows`, typed `throws(E)` | — | ~2970 | covered | Declarations |
+| `Codable`: `init(from:)`, `encode(to:)` | — | 58 | covered (callback from JSONEncoder/Decoder) | CbDecode, CbEncode, corpus |
+| synthesised Codable, `RawRepresentable`, `CaseIterable` members | — | 530 | covered (pure) | Declarations |
+| `hash(into:)` | — | 1 | covered (callback from Set/Dictionary) | CbHashing, corpus |
+| `static func ==` | — | 1 | covered | CbEquality, CbHashing, corpus |
+| `static func <` | — | 16 | covered (callback from `sorted`, `min`, `<`) | CbOrdering, corpus |
+| `sorted()`, `sorted(by:)`, `min`, `max`, `sort` | — | 73 | covered | CbOrdering |
+| `CustomStringConvertible`, `description` | — | 38 | covered (callback from interpolation and `String(describing:)`) | CbDescription, corpus |
+| string interpolation | — | 2996 | covered (the description union) | CbDescription |
+| multiline strings, `#"..."#` strings | — | 2774 | covered (pure) | Literals |
+| `Regex` literals and builders | — | 241 | covered (pure) | Literals |
+| `for in` over a source `Sequence` | — | 1161 (6 over a source type) | covered (`makeIterator`, `next`) | CbSequence, corpus |
+| `for await` | — | 6 | covered | AsyncSequence |
+| custom `Sequence`, `IteratorProtocol` | none | 0 | n/a (covered anyway) | CbSequence, corpus |
+| `async let`, task groups, `Task {}` | — | 22 | covered | Async (not a Coverage fixture) |
+| `static let`, `static var` | — | 703 | covered (`static var` is `.mutableGlobal` when written) | Declarations |
+| `defer` | — | 76 | covered | Declarations, corpus |
+| `inout` parameters | — | 190 | covered | Declarations |
+| operator declarations, operators as values (`reduce(0, +)`) | — | 58 | covered | Closures, Declarations |
+| `subscript` | — | 1 | covered | Declarations |
+| enums with payloads | — | 268 | covered | Declarations |
+| property observers `willSet`, `didSet` | none | 0 | n/a (covered anyway) | Wrappers, corpus |
+| `deinit` | — | 1 | covered | Declarations |
+| `weak`, `unowned`, `lazy var` | — | 11 | covered (not an effect) | Declarations |
+| stored closure properties | — | 256 | covered-io (call of a stored closure is an unknown callee) | Closures |
+| closure parameters, `@escaping`, `@Sendable` | — | 140 | covered (effects of the argument, Koka style) | Closures |
+| closure parameter that is stored or escapes | — | few | covered-io (stored closure) | Closures |
+| function references as arguments (`g(f)`) | — | 680 | covered | Closures |
+| function-type typealiases | — | 8 | covered | Closures |
+| local types, local functions | — | 37 | covered (their bodies count in the enclosing declaration) | Declarations, corpus |
+| `callAsFunction` | — | 2 | covered | Declarations, corpus |
+| default arguments | — | 194 | covered (charged to the callee, so every call carries them) | Declarations, `defaultArgumentsAreMutated` |
+| protocol extensions, conditional conformance | — | 130 | covered | Declarations |
+| existentials and protocol dispatch | — | 534 | covered | Declarations, Protocols |
+| `Result` and `try?` | — | 414 | covered | Declarations |
+| unsafe pointers and buffers | — | 66 | covered (`.unsafe`) | Literals |
+| `@dynamicMemberLookup` | none | 0 | gap (unmodelled; no use) | none |
+| `@globalActor` | none | 0 | n/a | none |
+| `associatedtype` | none | 0 | n/a | none |
+| `Sequence` algorithm (`map`) over a source sequence | none | 0 | gap (covered only by the callback union) | CbSequence |
+| subscripts taking closures | none | 0 | gap (closure parameter kinds of a subscript are not tracked) | none |
+| `inout` closure or `@autoclosure` parameter | — | few | covered-io for `@autoclosure` stored, else covered | Closures |
+
+## Imprecision that is designed in
+
+- A callback into source is the union of every implementation of the protocol requirement, filtered by
+  declared conformance. Neither mode knows the element type of `sorted()` or the type behind `"\(x)"`.
+- Default argument expressions are charged to the callee, so every call carries their effects even when
+  the caller passes the argument.
+- `callAsFunction` on a value of unknown type is `[clock, io]` syntactically (every implementation by
+  name, plus the unknown call).
+- `#if` branches the compiler did not build are read syntactically. Identifier references in inactive
+  branches are not resolved.
+- SwiftUI bodies stay `.io`, as the framework is not in the catalog.
+
+## Remaining gaps
+
+1. `@dynamicMemberLookup`: unused in a real-world codebase, not modelled.
+2. A source `Sequence`'s generic algorithms (`map`, `filter`) reach the iterator only through the union.
+3. Subscript parameters of function type are not tracked as closure parameters.

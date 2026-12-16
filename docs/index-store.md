@@ -112,6 +112,9 @@ not say which iterator type the loop uses). Over a standard-library sequence not
 - Closed world: only files you analyse contribute implementations.
 - A framework calling back into a source conformance (`sorted()` with a user `<`, `Codable` into a
   custom `encode(to:)`) has no edge from the call site.
+- Closure parameters, local `let` closures and function references are charged where they are written, so
+  index mode does not flag their calls as unknown. A local type declared in a function has no index symbols
+  either; its members count in the enclosing declaration.
 - Local functions and closures have no index symbols; their effects are attributed to the enclosing
   declaration (conservative for calls, but also for functions that are never called).
 - Compiler-synthesised members of source types are pure, including synthesised `encode(to:)`.

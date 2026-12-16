@@ -127,8 +127,11 @@ final class Inserter: SyntaxRewriter {
     }
 }
 
-private let corpusURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-    .appendingPathComponent("Fixtures/MutationCorpus.swift")
+private let fixtureDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("Fixtures")
+private let corpusURL = fixtureDir.appendingPathComponent("MutationCorpus.swift")
+/// Annotated functions of the coverage corpus: wrapper, builder, `defer`, observer and iteration code.
+private let coverageCorpusURL = fixtureDir.appendingPathComponent("CoverageCorpus.swift")
 
 struct MutationOutcome {
     var total = 0
@@ -266,15 +269,20 @@ func runMutations(on source: String, mutants: [Mutant], mode: AnalysisMode = .sy
 
 @Suite struct MutationTests {
     private func run(_ mode: AnalysisMode) throws {
-        let source = try String(contentsOf: corpusURL, encoding: .utf8)
+        for url in [corpusURL, coverageCorpusURL] { try run(mode, url) }
+    }
+
+    private func run(_ mode: AnalysisMode, _ url: URL) throws {
+        let source = try String(contentsOf: url, encoding: .utf8)
         let effectful = runMutations(on: source, mutants: effectMutants, mode: mode)
         let pure = runMutations(on: source, mutants: pureMutants, mode: mode)
         let kinds = effectful.perKind.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
+        let head = "mutation[\(mode.rawValue)] \(url.lastPathComponent)"
         print(
-            "mutation[\(mode.rawValue)]: \(effectful.total) effectful mutants (\(kinds.joined(separator: " "))), "
+            "\(head): \(effectful.total) effectful mutants (\(kinds.joined(separator: " "))), "
                 + "\(effectful.misses.count) misses; \(pure.total) pure mutants, "
                 + "\(pure.misses.count) false positives")
-        #expect(effectful.total > 50)
+        #expect(effectful.total > 50 || url == coverageCorpusURL)
         #expect(effectful.misses.isEmpty, "\(effectful.misses.joined(separator: "\n"))")
         #expect(pure.misses.isEmpty, "\(pure.misses.joined(separator: "\n"))")
     }
@@ -345,8 +353,13 @@ func runMutations(on source: String, mutants: [Mutant], mode: AnalysisMode = .sy
         }
     }
 
-    @Test func functionValuesAreFlaggedAsUnknownNotAsTheirEffect() throws {
-        // Sound but imprecise: the call of a stored function value is `.io`, never the effect it hides.
-        #expect(syntactic("@Pure func probe() { let f = Date.init; _ = f() }") == ["io"])
+    @Test func localFunctionValuesCarryTheEffectOfTheirOrigin() throws {
+        #expect(syntactic("@Pure func probe() { let f = Date.init; _ = f() }") == ["clock"])
+    }
+
+    @Test func functionValuesOfUnknownOriginAreFlaggedAsUnknown() throws {
+        // Sound but imprecise: a value read from a property is `.io`, never the effect it hides.
+        let source = "struct H { var run: () -> Void }\n@Pure func probe(_ h: H) { let f = h.run; f() }"
+        #expect(syntactic(source) == ["io"])
     }
 }

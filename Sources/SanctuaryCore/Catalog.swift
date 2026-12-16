@@ -41,13 +41,16 @@ public enum Catalog {
         "merge", "merging", "formUnion", "union", "intersection", "subtracting", "isSubset",
         "isSuperset", "update", "popLast", "popFirst", "reserveCapacity", "sum", "rounded", "squareRoot",
         "advanced", "distance", "isMultiple", "magnitude", "description", "hashValue", "hash",
-        "init", "some", "none", "success", "failure", "get", "unwrap", "addTask", "yield",
+        "some", "none", "success", "failure", "get", "unwrap", "addTask", "yield",
         "addTaskUnlessCancelled", "finish", "seconds", "milliseconds", "microseconds", "nanoseconds",
         "checkCancellation", "next", "makeIterator", "starts", "elementsEqual", "lexicographicallyPrecedes",
         "swapAt", "partition", "removeSubrange", "replaceSubrange", "appending",
         "addingTimeInterval", "timeIntervalSince", "timeIntervalSince1970", "date", "dateComponents",
         "encode", "decode", "string", "unicodeScalars", "utf8", "utf16", "isNaN", "isFinite", "negate",
         "sorted", "firstIndex", "withCapacity",
+        "singleValueContainer", "container", "unkeyedContainer", "nestedContainer", "nestedUnkeyedContainer",
+        "superEncoder", "superDecoder", "combine", "finalize", "withValue", "firstMatch", "wholeMatch",
+        "prefixMatch", "replacing", "trimmingPrefix",
         "zip", "flatten", "lazy", "indices", "startIndex", "endIndex", "reduce", "min", "max",
         "interpolation", "fraction", "intersects", "contains", "isDisjoint", "symmetricDifference",
         "removeValue", "updateValue", "filter", "split", "adding",
@@ -164,7 +167,9 @@ public enum Catalog {
         for m in [
             "withUnsafeBytes", "withUnsafeMutableBytes", "withUnsafeBufferPointer",
             "withUnsafeMutableBufferPointer", "withUnsafeMutablePointer", "withUnsafePointer",
-            "assumingMemoryBound", "bindMemory", "unsafeAddress", "unsafelyUnwrapped",
+            "assumingMemoryBound", "bindMemory", "unsafeAddress", "unsafelyUnwrapped", "initialize",
+            "deinitialize",
+            "deallocate", "withMemoryRebound", "storeBytes", "copyMemory", "moveInitialize",
         ] { d[".\(m)"] = ["unsafe"] }
         for (k, v) in documentedMap where d[k] == nil { d[k] = v }
         return d
@@ -174,6 +179,12 @@ public enum Catalog {
     static func lookup(
         qualifier: String?, bare: Bool, name: String, labels: [String]?, extra: [String: [EffectName]]
     ) -> [EffectName]? {
+        // A reference to `T.init` without arguments may be any initialiser of `T`: take the union of their effects.
+        if name == "init", labels == nil, let q = qualifier {
+            let all = (extra.merging(entries) { a, _ in a }).filter { $0.key.hasPrefix("\(q).init(") }
+            let effects = Set(all.values.flatMap { $0 })
+            if !effects.isEmpty { return effects.sorted() }
+        }
         var keys: [String] = []
         let sig = labels.map { "(" + $0.map { $0 == "_" ? "_:" : "\($0):" }.joined() + ")" }
         let stdlibQualifier = qualifier == "Swift" || qualifier == "Foundation"

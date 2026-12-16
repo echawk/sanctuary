@@ -167,6 +167,16 @@ Dispatch: a call to a class method reaches every override. Calls through protoco
 follow the rule in "Protocols and dispatch" below. Closures are analysed as part of the enclosing
 function, whether or not they run there.
 
+## Closure values
+
+A closure literal body and a function reference (`g(f)`, `map(String.init)`) are charged to the function
+where they are written. Calling a value whose origin is known adds nothing, because its effects are already
+counted where it was made. Known origin means a function-typed parameter (also through a typealias), a
+local `let` bound to a closure literal or key path, and a local `let` bound to a function reference that
+resolves to a source function or a catalog entry. So a caller sees the effects of `g` plus the effects of
+its argument (effect polymorphism, Koka style). A stored closure, a local bound to an opaque expression,
+and a non-function-typed parameter called as a function stay unknown (`.io`).
+
 ## Async code
 
 Concurrency adds no effects of its own. The rules, which both modes follow:
@@ -180,7 +190,7 @@ Concurrency adds no effects of its own. The rules, which both modes follow:
 | `for await x in s` | the iterator's `next()`: pure for the standard library's sequences, the source `next()` for a source `AsyncSequence` |
 | actor-isolated stored state (`await actor.x`, a write inside an actor method) | none: it is not `.mutableGlobal` |
 | a `static var`, a global `var`, `@MainActor var`, even on an actor | `.mutableGlobal`, as anywhere else |
-| calling an `async` closure parameter `body()` | unknown callee, `.io` (as for any closure parameter) |
+| calling an `async` closure parameter `body()` | none: the closure passed in is charged where it is written (see "Closure values") |
 
 Catalog entries for these APIs carry reasons (`Swift.Task.*`, `Swift.AsyncStream.*`, `_Concurrency.*`,
 and others; the standard library demangles `Task`, `AsyncStream` and `MainActor` under `Swift`, and free
@@ -222,14 +232,25 @@ Index-store tests skip, not fail, when `libIndexStore.dylib` or `swiftc` is miss
 proves the plumbing against the checker's own design; name resolution is covered by the
 `UnsoundnessProbes` and `IndexModeTests`.
 
+`Fixtures/Coverage*.swift` hold one fixture per Swift construct a real-world codebase uses (`docs/coverage.md`), each with its
+expected effects in trailing `// expect:` comments, checked in both modes by `CoverageTests`.
+`Fixtures/CoverageCorpus.swift` extends the mutation suite to code that runs without a visible call: a
+declaration marked `// mutate: a, b` (a framework callback, a wrapper accessor, a builder, `callAsFunction`)
+has effects inserted into its body, and the named `@Pure` drivers must report them
+(`MutationCallbackTests`). Annotated functions of that file are mutated like the main corpus.
+
 Coverage floor (CI gate): `SANCTUARY_FLOOR=90`.
 
 ## Known limits
 
-- Both modes: closures are attributed to the enclosing function; stored or escaping closures,
-  closure parameters and function values called as `f()` are `.io`; a framework callback into a
-  user conformance (`sorted()` calling a user `<`) is not an edge; multiple violations of one
-  effect in a function count once; macros, property wrappers and `Task` ordering are not modelled.
+- Both modes: closures are attributed to the enclosing function; a stored closure, a closure read from a
+  property and any function value of unknown origin called as `f()` are `.io` (a closure parameter, a
+  local bound to a closure or function reference, and a `callAsFunction` receiver are not: see
+  "Closure values"). A framework callback into a user conformance is the union of the source
+  implementations, filtered by conformance (see `docs/coverage.md`). Multiple violations of one effect in a
+  function count once; macros and `Task` ordering are not modelled. A property wrapper from outside the
+  analysed files that is not in the built-in list is an unknown callee at each use.
+- `docs/coverage.md` lists every Swift construct a real-world codebase uses with its status (`covered`, `covered-io`, `gap`).
 - Index mode: closed-world dispatch (only implementations in the analysed files are known; a
   conformance in another module is not); members the compiler synthesises for a source type
   (`rawValue`, `allCases`, memberwise and Codable members) are pure; local functions have no index

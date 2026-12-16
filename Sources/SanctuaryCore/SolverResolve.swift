@@ -6,6 +6,8 @@ extension Solver {
     /// Source targets, intrinsic effects from the catalog, and whether the callee is unknown.
     func resolve(_ site: CallSite, in f: FuncInfo) -> Resolution {
         if site.alwaysPure { return ([], [], false) }
+        if let k = site.callback { return (callbackTargets(k), [], false) }
+        if site.labels != nil, callsClosureValue(site, in: f) { return ([], [], false) }
         if site.sourceOnly {
             let cands = (byName[site.name] ?? []).filter {
                 $0.kind == .function && $0.accepts(site.labels ?? [])
@@ -17,7 +19,7 @@ extension Solver {
             let cands = (byName[site.name] ?? []).filter {
                 $0.kind == .function && $0.accepts(site.labels ?? [])
             }
-            return (cands, [], false)
+            return (cands + callbackTargets(named: site.name, labels: nil), [], false)
         }
         let isTypeCall = site.kind == .bare && site.name.first?.isUppercase == true
         var (targets, matched) = candidates(site, in: f, isTypeCall: isTypeCall)
@@ -25,11 +27,17 @@ extension Solver {
         // Calls through protocol requirements: see ProtocolDispatch.swift.
         let dispatched = dispatchThroughRequirements(targets, at: site.loc, nameBased: true)
         targets = dispatched.targets
+        targets += callbackTargets(named: site.name, labels: site.labels)
         var effects = dispatched.effects
         let hit = catalogHit(site, isTypeCall: isTypeCall)
         if let hit, !(site.kind == .bare && matched && !isTypeCall) { effects.append(contentsOf: hit) }
         let known = matched || hit != nil || !effects.isEmpty
         if known || site.isReference { return (targets, effects, false) }
+        // `x(...)` on a value that has a `callAsFunction` runs it; the value may as well be a closure, so the call
+        // stays unknown too.
+        targets += (byName["callAsFunction"] ?? []).filter {
+            $0.kind == .function && $0.accepts(site.labels ?? [])
+        }
         effects.append("io")
         return (targets, effects, true)
     }
@@ -40,7 +48,8 @@ extension Solver {
                 qualifier: site.name, bare: false, name: "init", labels: site.labels, extra: extra)
         }
         return Catalog.lookup(
-            qualifier: site.qualifier, bare: site.kind == .bare, name: site.name, labels: site.labels,
+            qualifier: site.qualifier, bare: site.kind == .bare, name: site.name,
+            labels: site.labels ?? site.refLabels,
             extra: extra)
     }
 
@@ -49,6 +58,10 @@ extension Solver {
     ) -> (targets: [FuncInfo], matched: Bool) {
         guard let labels = site.labels else {
             // Plain reference to a name that is also a method: that is a function value, not a call.
+            if site.valueRef {
+                let refs = valueRefTargets(site, in: f)
+                if !refs.isEmpty { return (refs, true) }
+            }
             let known = site.kind == .member && !(byName[site.name] ?? []).isEmpty
             return ([], known || (site.kind == .member && props[site.name] != nil))
         }
@@ -85,7 +98,8 @@ extension Solver {
 
     /// Accessor nodes a read or write of `ref` may run.
     func resolveProperty(_ ref: PropRef, in f: FuncInfo) -> [FuncInfo] {
-        guard var cands = props[ref.name] else { return [] }
+        let wrapped = wrapperAccessors(for: ref, in: f)
+        guard var cands = props[ref.name] else { return wrapped }
         if ref.bare, f.locals.contains(ref.name) { return [] }  // a local shadows the property
         cands = cands.filter { runs($0, for: ref.access) }
         if let labels = ref.labels { cands = cands.filter { $0.accepts(labels) } }
@@ -94,7 +108,7 @@ extension Solver {
         if f.kind == .initializer, ref.bare || ref.qualifier == "self" {
             cands = cands.filter { !($0.kind == .observer && $0.typeName == f.typeName) }
         }
-        return cands
+        return cands + wrapped
     }
 
     func runs(_ node: FuncInfo, for access: Access) -> Bool {

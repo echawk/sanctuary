@@ -39,6 +39,14 @@ struct CallSite {
     /// A call the syntax implies (`for await` runs `makeAsyncIterator()` and `next()`): resolved to
     /// source candidates only, never to an unknown callee.
     var sourceOnly = false
+    /// A reference to a function used as a value (`g(f)`, `let h = f`, `xs.map(self.f)`): the function's
+    /// effects count here, where the value is made, because that is the one place the syntax shows.
+    var valueRef = false
+    /// Labels of `f(a:b:)` written without a call, when the reference names them.
+    var refLabels: [String]?
+    /// A call the syntax implies for framework code (`for` loop, string interpolation): resolved to source
+    /// implementations only.
+    var callback: CallbackKind?
     /// Position of the callee name token (where the index records the occurrence); calls only.
     var nameLoc: SourceLoc?
     var isReference: Bool { labels == nil }
@@ -87,6 +95,20 @@ final class FuncInfo {
     var parent: FuncInfo?
     /// Names of the local functions declared directly in this body.
     var localFuncs: Set<String> = []
+    /// Parameters declared with a function type: calling one adds nothing here, because the closure or
+    /// function passed in is charged where it is written (see "Closure values" in the README).
+    var closureParams: Set<String> = []
+    /// Result-builder attributes on the declaration or on its parameters: bodies run `build*` of those types.
+    var builders: Set<String> = []
+    var paramBuilders: Set<String> = []
+    /// Parameters whose type is a name that may be a function-type alias (resolved against `funcAliases`).
+    var aliasParams: [String: String] = [:]
+    /// Local `let` bindings of a closure literal or a function reference.
+    var localClosures: Set<String> = []
+    /// Types declared directly in this body: the index has no symbols for them.
+    var localTypes: Set<String> = []
+    /// Local `let` bindings of a reference to a function (`let f = Date.init`): the callee name, qualifier.
+    var localFuncRefs: [String: (name: String, qualifier: String?)] = [:]
 
     init(
         id: Int, name: String, typeName: String?, kind: FuncKind, params: [ParamInfo],
@@ -148,4 +170,34 @@ struct ProgramFacts {
     var mutableVarLocs: [SourceLoc] = []
     /// Protocols declared `public`, `open` or `package`: conformances outside the analysed files may exist.
     var publicProtocols: Set<String> = []
+    /// Names of `typealias X = (...) -> ...`.
+    var funcAliases: Set<String> = []
+    /// Clauses of `#if` blocks. The compiler sees one branch; the index has nothing for the others.
+    var conditionalRegions: [SourceRegion] = []
+    /// Types declared `@propertyWrapper` and `@resultBuilder`.
+    var wrapperTypes: Set<String> = []
+    var builderTypes: Set<String> = []
+    /// Stored properties with attributes that may name a property wrapper: owner type, property name, attributes.
+    var wrappedProps: [WrappedProp] = []
+}
+
+/// A span of a source file, 1-based lines and UTF-8 columns.
+struct SourceRegion {
+    var file: String
+    var start: (line: Int, column: Int)
+    var end: (line: Int, column: Int)
+
+    func contains(_ l: SourceLoc) -> Bool {
+        guard l.file == file else { return false }
+        let p = (l.line, l.column)
+        return (start.line, start.column) <= p && p <= (end.line, end.column)
+    }
+}
+
+struct WrappedProp {
+    var owner: String?
+    var name: String
+    var attributes: [String]
+    /// The property name token.
+    var loc: SourceLoc
 }

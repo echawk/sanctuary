@@ -22,6 +22,8 @@ final class Solver {
     var diagnostics: [Diagnostic] = []
     /// Call sites already warned about for an unannotated requirement of a public protocol.
     var dispatchWarnings: Set<String> = []
+    /// Source implementations that framework code calls back, per trigger (see FrameworkCallbacks).
+    var callbackCache: [CallbackKind: [FuncInfo]] = [:]
     var unknownCounts: [String: Int] = [:]
     var intrinsic: [Int: [(EffectName, Witness)]] = [:]
     var edges: [Int: [(CallSite, [FuncInfo])]] = [:]
@@ -46,9 +48,16 @@ final class Solver {
         index()
         checkAnnotations()
         if let ix = indexData { collectIndexed(ix) }
-        for f in facts.funcs where f.hasBody && !indexState.files.contains(f.loc.file) { collect(f) }
+        addBuilderEdges()
+        for f in facts.funcs where f.hasBody && !isIndexed(f) { collect(f) }
         solve()
         return report()
+    }
+
+    /// Whether the index resolved `f` (its file is in the store and its definition was found).
+    func isIndexed(_ f: FuncInfo) -> Bool {
+        indexState.files.contains(f.loc.file)
+            && (indexState.matched.contains(f.id) || f.parent != nil)
     }
 
     func index() {
@@ -62,6 +71,7 @@ final class Solver {
             }
             if f.kind == .propertyInit, !f.runsOnRead { implicit[f.typeName ?? "", default: []].append(f) }
         }
+        addWrapperInitialisers()
     }
 
     private func checkAnnotations() {
@@ -83,31 +93,43 @@ final class Solver {
     // MARK: graph
 
     func addEdge(_ f: FuncInfo, _ site: CallSite, _ targets: [FuncInfo]) {
-        if !targets.isEmpty { edges[f.id, default: []].append((site, targets)) }
+        if targets.isEmpty { return }
+        let builders = targets.flatMap { builderMethods(forCallTo: $0) }
+        edges[f.id, default: []].append((site, targets + builders))
     }
 
     func addIntrinsic(_ f: FuncInfo, _ effect: EffectName, _ w: Witness) {
         intrinsic[f.id, default: []].append((effect, w))
     }
 
-    private func collect(_ f: FuncInfo) {
-        for site in f.calls {
-            let (targets, effects, unknown) = resolve(site, in: f)
-            if unknown { unknownCounts[site.display, default: 0] += 1 }
-            for e in effects {
-                addIntrinsic(
-                    f, e, Witness(site: site, via: nil, leaf: site.display, unknown: unknown && e == "io"))
-            }
-            addEdge(f, site, targets)
-        }
-        for ref in f.propRefs {
-            let site = CallSite(
-                loc: ref.loc, kind: .member, qualifier: ref.qualifier, name: ref.name, labels: nil,
-                display: ref.display)
-            addEdge(f, site, resolveProperty(ref, in: f))
-        }
+    func collect(_ f: FuncInfo) {
+        for site in f.calls { collectCall(site, in: f) }
+        for ref in f.propRefs { collectProperty(ref, in: f) }
         addConstructionEdge(f)
         collectGlobals(f)
+    }
+
+    /// Resolves one call site by name and records its edges and effects.
+    func collectCall(_ site: CallSite, in f: FuncInfo) {
+        let (targets, effects, unknown) = resolve(site, in: f)
+        if unknown { unknownCounts[site.display, default: 0] += 1 }
+        for e in effects {
+            addIntrinsic(
+                f, e, Witness(site: site, via: nil, leaf: site.display, unknown: unknown && e == "io"))
+        }
+        addEdge(f, site, targets)
+    }
+
+    func collectProperty(_ ref: PropRef, in f: FuncInfo) {
+        let site = CallSite(
+            loc: ref.loc, kind: .member, qualifier: ref.qualifier, name: ref.name, labels: nil,
+            display: ref.display)
+        var targets = resolveProperty(ref, in: f)
+        let base = ref.name.hasPrefix("$") ? String(ref.name.dropFirst()) : ref.name
+        let named = facts.wrappedProps.filter { $0.name == base && wrapperOwnerMatches($0, ref, in: f) }
+        addUnknownWrapper(unknownWrapperAttributes(named), name: ref.name, at: ref.loc, in: f)
+        if ref.name == "subscript" { targets += callbackTargets(.hashing) }
+        addEdge(f, site, targets)
     }
 
     /// An explicit initialiser runs its type's stored-property initialisers and `deinit`.
@@ -328,9 +350,7 @@ final class Solver {
         if indexData != nil {
             r.index = IndexSummary(
                 functionsIndexed: indexState.functionsIndexed,
-                functionsSyntactic: facts.funcs.filter {
-                    $0.hasBody && !indexState.files.contains($0.loc.file)
-                }.count,
+                functionsSyntactic: facts.funcs.filter { $0.hasBody && !isIndexed($0) }.count,
                 occurrencesUnattributed: indexState.occurrencesUnattributed)
         }
         return r

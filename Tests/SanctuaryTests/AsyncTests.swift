@@ -28,12 +28,12 @@ private func inferred(_ r: Report, _ name: String) -> [String]? {
 @Suite struct AsyncCodeTests {
     /// Annotated functions whose inferred set is wider than, but covered by, what they declare.
     private static let coveredByDeclaration: [String: [String]] = [
-        "closureArgumentLogs()": ["io", "log"]
+        "closureArgumentLogs()": ["log"]
     ]
 
     private static let helpers: [String: [String]] = [
         "pureAsyncHelper()": [], "clockAsyncHelper()": ["clock"], "logsAsync()": ["log"],
-        "makeStream()": [], "runBody(_:)": ["io"], "runBodyLoud(_:)": ["io"], "ignoresBody(_:)": [],
+        "makeStream()": [], "runBody(_:)": [], "runBodyLoud(_:)": [], "ignoresBody(_:)": [],
         "Counter.bump()": [], "Counter.read()": [], "Counter.stamp()": ["clock"],
         "Registry.touchLocal()": [], "Registry.touchStatic()": ["mutableGlobal"],
         "Screen.rename()": [], "Screen.bumpCurrent()": ["mutableGlobal"],

@@ -160,8 +160,10 @@ import Testing
             struct Hook { var run: () -> Void }
             func probe(_ h: Hook, _ f: () -> Void) { h.run(); f() }
             """)
+        // `h.run()` is a stored closure: unknown. `f()` calls a parameter of function type: the closure passed in
+        // is charged where it is written, so the call adds nothing.
         #expect(effects(r, "probe") == ["io"])
-        #expect(r.trust.unknownCallees.values.reduce(0, +) == 2)
+        #expect(r.trust.unknownCallees.values.reduce(0, +) == 1)
     }
 
     @Test func projectCatalogMatchesQualifiedNames() throws {

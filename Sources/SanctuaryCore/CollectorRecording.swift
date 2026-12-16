@@ -1,0 +1,109 @@
+import SwiftSyntax
+
+/// Call, operator and annotation recording for `Collector`, split out to keep the visitor readable.
+extension Collector {
+    func parseAnnotations(_ attrs: AttributeListSyntax, into f: FuncInfo) {
+        let names = attrs.compactMap { $0.as(AttributeSyntax.self)?.attributeName.trimmedDescription }
+        if names.contains(where: Self.sanctuaryAttributes.contains) {
+            f.declared = nil  // an inner annotation replaces an outer one
+        }
+        for case .attribute(let a) in attrs {
+            let attrName = a.attributeName.trimmedDescription
+            if attrName == "Pure" || attrName == "Sanctuary.Pure" {
+                f.declared = f.declared ?? []
+            } else if attrName == "Effects" || attrName == "Sanctuary.Effects" {
+                var set = f.declared ?? []
+                if case .argumentList(let args) = a.arguments {
+                    for arg in args { addEffect(arg, to: &set, of: f) }
+                }
+                f.declared = set
+            }
+        }
+    }
+
+    func addEffect(_ arg: LabeledExprSyntax, to set: inout Set<EffectName>, of f: FuncInfo) {
+        if let m = arg.expression.as(MemberAccessExprSyntax.self) {
+            set.insert(m.declName.baseName.text)
+        } else {
+            let text = arg.expression.trimmedDescription
+            f.annotationErrors.append(
+                (loc(arg), "unsupported @Effects argument '\(text)'; use a leading-dot effect such as .db"))
+        }
+    }
+
+    /// `let f = { ... }` or `let f = g`: calling `f` is calling a value whose effects are charged where it
+    /// is written. A `var`, or any other initialiser, stays an unknown callee.
+    func noteLocalClosure(_ n: PatternBindingSyntax) {
+        guard let f = funcStack.last, let id = n.pattern.as(IdentifierPatternSyntax.self),
+            let decl = n.parent?.parent?.as(VariableDeclSyntax.self),
+            decl.bindingSpecifier.tokenKind == .keyword(.let), let value = n.initializer?.value,
+            Syntactic.isFunctionValue(value)
+        else { return }
+        let name = id.identifier.text
+        if value.is(ClosureExprSyntax.self) || value.is(KeyPathExprSyntax.self) {
+            f.localClosures.insert(name)
+        } else if let d = value.as(DeclReferenceExprSyntax.self) {
+            f.localFuncRefs[name] = (d.baseName.text, nil)
+        } else if let m = value.as(MemberAccessExprSyntax.self) {
+            f.localFuncRefs[name] = (m.declName.baseName.text, Syntactic.qualifierName(m.base))
+        }
+    }
+
+    /// A name used as a value: an operator (`reduce(0, +)`) or a function (`g(f)`, `let h = f`).
+    func addValueRef(_ n: DeclReferenceExprSyntax, name: String, in f: FuncInfo) {
+        if Syntactic.isOperatorName(name) {
+            for arity in [1, 2] { addOperator(n.baseName, arity: arity, at: n) }
+            return
+        }
+        let labels = n.argumentNames.map { Array($0.arguments.map { $0.name.text }) }
+        f.calls.append(
+            CallSite(
+                loc: loc(n), kind: .bare, qualifier: nil, name: name, labels: nil, display: name,
+                valueRef: true, refLabels: labels))
+    }
+
+    func addOperator(_ token: TokenSyntax, arity: Int, at node: some SyntaxProtocol) {
+        guard let f = funcStack.last else { return }
+        f.calls.append(
+            CallSite(
+                loc: loc(node), kind: .op, qualifier: nil, name: token.text,
+                labels: Array(repeating: "_", count: arity), display: token.text))
+    }
+
+    func addCallback(_ kind: CallbackKind, _ display: String, at n: some SyntaxProtocol, in f: FuncInfo) {
+        f.calls.append(
+            CallSite(
+                loc: loc(n), kind: .member, qualifier: nil, name: "", labels: [], display: display,
+                callback: kind))
+    }
+
+    func record(call n: FunctionCallExprSyntax, in f: FuncInfo) {
+        let labels = Syntactic.callLabels(n)
+        let callee = Syntactic.unwrappedCallee(n)
+        let sig = Syntactic.signature(labels)
+        let here = loc(n.calledExpression)
+        if let d = callee.as(DeclReferenceExprSyntax.self) {
+            f.calls.append(
+                CallSite(
+                    loc: here, kind: .bare, qualifier: nil, name: d.baseName.text, labels: labels,
+                    display: d.baseName.text + sig, nameLoc: loc(d)))
+        } else if let m = callee.as(MemberAccessExprSyntax.self) {
+            let q = Syntactic.qualifierName(m.base)
+            let name = m.declName.baseName.text
+            f.calls.append(
+                CallSite(
+                    loc: here, kind: .member, qualifier: q, name: name, labels: labels,
+                    display: (q.map { "\($0).\(name)" } ?? ".\(name)") + sig, nameLoc: loc(m.declName)))
+        } else if callee.is(ArrayExprSyntax.self) || callee.is(DictionaryExprSyntax.self)
+            || callee.is(ClosureExprSyntax.self)
+        {
+            // `[Int]()`, `[K: V]()`: pure constructors. Immediately-applied closures are
+            // analysed in place because the visitor descends into their bodies.
+        } else {
+            f.calls.append(
+                CallSite(
+                    loc: here, kind: .bare, qualifier: nil, name: "<expression>", labels: labels,
+                    display: "(\(callee.trimmedDescription.prefix(30)))" + sig))
+        }
+    }
+}

@@ -10,6 +10,9 @@ struct NodeSpec {
     var paramNames: [String] = []
     /// Attribute lists in order of precedence: the last list that names a sanctuary attribute wins.
     var attrs: [AttributeListSyntax] = []
+    var closureParams: Set<String> = []
+    var aliasParams: [String: String] = [:]
+    var paramBuilders: Set<String> = []
     var accessor: String?
     var runsOnRead = false
     /// Where the owning property or subscript is declared (accessor nodes only).
@@ -122,6 +125,8 @@ enum Syntactic {
     /// The callee with generic arguments and redundant parentheses removed.
     static func unwrappedCallee(_ n: FunctionCallExprSyntax) -> ExprSyntax {
         var callee = n.calledExpression
+        if let o = callee.as(OptionalChainingExprSyntax.self) { callee = o.expression }
+        if let o = callee.as(ForceUnwrapExprSyntax.self) { callee = o.expression }
         if let g = callee.as(GenericSpecializationExprSyntax.self) { callee = g.expression }
         if let p = callee.as(TupleExprSyntax.self), p.elements.count == 1,
             let e = p.elements.first?.expression
@@ -145,5 +150,101 @@ enum Syntactic {
             }
         }
         return (first.segments.trimmedDescription, implies)
+    }
+}
+
+/// Function-typed values: parameters, aliases and local bindings that name a closure or function.
+extension Syntactic {
+    /// The type with attributes (`@escaping`, `@Sendable`), optionals and redundant parentheses removed.
+    static func stripped(_ t: TypeSyntax) -> TypeSyntax {
+        if let a = t.as(AttributedTypeSyntax.self) { return stripped(a.baseType) }
+        if let o = t.as(OptionalTypeSyntax.self) { return stripped(o.wrappedType) }
+        if let o = t.as(ImplicitlyUnwrappedOptionalTypeSyntax.self) { return stripped(o.wrappedType) }
+        if let p = t.as(TupleTypeSyntax.self), p.elements.count == 1, let e = p.elements.first,
+            e.secondName == nil
+        {
+            return stripped(e.type)
+        }
+        return t
+    }
+
+    static func isFunctionType(_ t: TypeSyntax) -> Bool { stripped(t).is(FunctionTypeSyntax.self) }
+
+    /// `Handler` in `_ h: Handler`: a type name that may be a function-type alias.
+    static func aliasCandidate(_ t: TypeSyntax) -> String? {
+        stripped(t).as(IdentifierTypeSyntax.self).map { $0.name.text }
+    }
+
+    /// Parameters with a function type (by internal name), and those typed with a possible alias.
+    static func closureParams(_ clause: FunctionParameterClauseSyntax) -> (Set<String>, [String: String]) {
+        var direct: Set<String> = []
+        var aliased: [String: String] = [:]
+        for p in clause.parameters {
+            let name = (p.secondName ?? p.firstName).text
+            if isFunctionType(p.type) {
+                direct.insert(name)
+            } else if let alias = aliasCandidate(p.type) {
+                aliased[name] = alias
+            }
+        }
+        return (direct, aliased)
+    }
+
+    /// A closure literal or a reference to a function: an expression whose effects are charged where
+    /// it is written, so a binding to it can be called without an unknown callee.
+    static func isFunctionValue(_ e: ExprSyntax) -> Bool {
+        var x = e
+        if let t = x.as(TryExprSyntax.self) { x = t.expression }
+        return x.is(ClosureExprSyntax.self) || x.is(DeclReferenceExprSyntax.self)
+            || x.is(MemberAccessExprSyntax.self) || x.is(KeyPathExprSyntax.self)
+    }
+
+    /// Whether `n` is an operand whose value flows somewhere: an argument, an initialiser, a returned or
+    /// assigned value, an array element or a branch of `?:`. Only there is a bare name a function value.
+    static func isValuePosition(_ n: some ExprSyntaxProtocol) -> Bool {
+        guard let p = n.parent else { return false }
+        if p.is(LabeledExprSyntax.self) || p.is(InitializerClauseSyntax.self) || p.is(ReturnStmtSyntax.self)
+            || p.is(ArrayElementSyntax.self) || p.is(DictionaryElementSyntax.self)
+        {
+            return true
+        }
+        if let t = p.as(TernaryExprSyntax.self) { return t.condition.id != n.id }
+        if let s = p.as(SequenceExprSyntax.self) {
+            let items = Array(s.elements)
+            guard let i = items.firstIndex(where: { $0.id == n.id }), i > 0 else { return false }
+            return items[i - 1].is(AssignmentExprSyntax.self) || items[i - 1].is(TernaryExprSyntax.self)
+                || items[i - 1].as(BinaryOperatorExprSyntax.self)?.operator.text == "??"
+        }
+        return false
+    }
+}
+
+extension Syntactic {
+    /// Simple names of the attributes in a list (`@Foo.Bar(1)` gives `Bar`).
+    static func attributeNames(_ attrs: AttributeListSyntax) -> [String] {
+        attrs.compactMap { $0.as(AttributeSyntax.self).map { simpleName($0.attributeName) } }
+    }
+
+    /// Attributes on a parameter's type, such as `@ViewBuilder` in `content: @ViewBuilder () -> V`.
+    static func typeAttributeNames(_ t: TypeSyntax) -> [String] {
+        guard let a = t.as(AttributedTypeSyntax.self) else { return [] }
+        return attributeNames(a.attributes) + typeAttributeNames(a.baseType)
+    }
+
+    static func builderParams(_ clause: FunctionParameterClauseSyntax) -> Set<String> {
+        Set(clause.parameters.flatMap { typeAttributeNames($0.type) + attributeNames($0.attributes) })
+    }
+}
+
+extension Syntactic {
+    /// Whether `n` is part of an `#if` condition (`canImport(Darwin)`, `os(Linux)`, `DEBUG`), which is
+    /// evaluated by the compiler and runs nothing.
+    static func inIfConfigCondition(_ n: some SyntaxProtocol) -> Bool {
+        var child: Syntax = Syntax(n)
+        while let p = child.parent {
+            if let clause = p.as(IfConfigClauseSyntax.self) { return clause.condition?.id == child.id }
+            child = p
+        }
+        return false
     }
 }

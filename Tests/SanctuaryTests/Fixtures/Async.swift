@@ -115,7 +115,7 @@ func logsAsync() async { print("x") }
 func runBodyLoud(_ body: () -> Int) async -> Int { body() }
 @Effects(.mutableGlobal) func globalFromTask() { Task { asyncGlobal += 1 } }
 @Effects(.mutableGlobal) func staticOnActor(_ r: Registry) async { await r.touchStatic() }
-@Effects(.io) func callsParameter() async -> Int { await runBody { 1 } }
+@Pure func callsParameter() async -> Int { await runBody { 1 } }
 
 // Actor isolation is not state this tool tracks: a static or global stays `.mutableGlobal`.
 @MainActor var uiState = 0
