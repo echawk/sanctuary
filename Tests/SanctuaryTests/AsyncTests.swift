@@ -102,12 +102,28 @@ private func inferred(_ r: Report, _ name: String) -> [String]? {
             ),
             ("@Pure func probe() async throws { try await Task.sleep(nanoseconds: 1) }", ["clock"]),
             ("@Pure func probe() async throws { try await Task.sleep(for: .seconds(1)) }", ["clock"]),
+            (
+                "@Pure func probe() async throws { try await ContinuousClock().sleep(for: .seconds(1)) }",
+                ["clock"]
+            ),
             ("var g = 0\n@Pure func probe() { Task { g += 1 } }", ["mutableGlobal"]),
             ("actor A { static var s = 0 }\n@Pure func probe() { Task { A.s += 1 } }", ["mutableGlobal"]),
             ("actor A { func f() { print(1) } }\n@Pure func probe(_ a: A) async { await a.f() }", ["log"]),
         ]
         for (source, want) in cases {
             for (mode, got) in try violated(source) { #expect(got == want, "\(mode): \(source)") }
+        }
+    }
+
+    @Test func voidContinuationResumeIsResolvedOnlyWithTypeFacts() throws {
+        let source = """
+            @Pure func probe() async {
+                await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in c.resume() }
+            }
+            """
+        for (mode, got) in try violated(source) {
+            // `resume()` is also `URLSessionTask.resume()`, so a name match cannot call it pure.
+            #expect(got == (mode == "index" ? [] : ["io"]), "\(mode)")
         }
     }
 
