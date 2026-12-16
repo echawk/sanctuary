@@ -101,3 +101,107 @@ func useTypes(_ w: Wallet, _ h: Handle) -> Int {
     let both = w + w
     return both.doubled + both[1] + w.adding(2).cents
 }
+
+// Async code: effects inserted into task bodies, task-group closures and `for await` loops must be seen.
+func asyncValue() async -> Int { 1 }
+
+actor Ledger {
+    var total = 0
+
+    @Pure
+    func doubled() -> Int {
+        let t = total
+        return t * 2
+    }
+
+    @Pure
+    func add(_ n: Int) {
+        total += n
+    }
+}
+
+@Pure
+func awaitsInLoop(_ xs: [Int]) async -> Int {
+    var sum = 0
+    for x in xs {
+        let v = await asyncValue()
+        sum += v + x
+    }
+    return sum
+}
+
+@Pure
+func groupSum(_ xs: [Int]) async -> Int {
+    await withTaskGroup(of: Int.self) { group in
+        for x in xs {
+            group.addTask {
+                let doubled = x * 2
+                return doubled
+            }
+        }
+        var sum = 0
+        for await v in group {
+            sum += v
+        }
+        return sum
+    }
+}
+
+@Pure
+func throwingGroup() async throws -> Int {
+    try await withThrowingTaskGroup(of: Int.self) { group in
+        group.addTask {
+            let v = await asyncValue()
+            return v
+        }
+        var sum = 0
+        for try await v in group {
+            sum += v
+        }
+        return sum
+    }
+}
+
+@Pure
+func spawns() {
+    Task {
+        let n = await asyncValue()
+        _ = n
+    }
+    Task.detached {
+        let k = 1
+        _ = k
+    }
+}
+
+@Pure
+func drains(_ stream: AsyncStream<Int>) async -> Int {
+    var sum = 0
+    for await x in stream {
+        sum += x
+    }
+    return sum
+}
+
+@Pure
+func pairs() async -> Int {
+    async let a = asyncValue()
+    async let b = asyncValue()
+    let both = await a + b
+    return both
+}
+
+@Pure
+func readsActor(_ l: Ledger) async -> Int {
+    await l.add(1)
+    let d = await l.doubled()
+    return d + (await l.total)
+}
+
+@Pure
+func onMain() async -> Int {
+    await MainActor.run {
+        let v = 1
+        return v
+    }
+}

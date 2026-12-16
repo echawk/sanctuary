@@ -1,5 +1,37 @@
 import SwiftSyntax
 
+/// What a new call-graph node is built from.
+struct NodeSpec {
+    var name: String
+    var kind: FuncKind
+    var loc: SourceLoc
+    var hasBody: Bool
+    var params: [ParamInfo] = []
+    var paramNames: [String] = []
+    /// Attribute lists in order of precedence: the last list that names a sanctuary attribute wins.
+    var attrs: [AttributeListSyntax] = []
+    var accessor: String?
+    var runsOnRead = false
+    /// Where the owning property or subscript is declared (accessor nodes only).
+    var ownerLoc: SourceLoc?
+}
+
+/// A property or subscript whose accessors are collected as nodes.
+struct Owner {
+    var name: String
+    var params: [ParamInfo]
+    var paramNames: [String]
+    var attrs: AttributeListSyntax
+    var runsOnRead: Bool
+    var at: SourceLoc
+
+    func spec(_ kind: FuncKind, accessor: String, at loc: SourceLoc) -> NodeSpec {
+        NodeSpec(
+            name: name, kind: kind, loc: loc, hasBody: true, params: params,
+            paramNames: paramNames + ["newValue", "oldValue"], attrs: [attrs], accessor: accessor,
+            runsOnRead: runsOnRead, ownerLoc: at)
+    }
+}
 /// Syntax helpers shared by the collector. None needs state.
 enum Syntactic {
     static let compoundAssignments: Set<String> = [

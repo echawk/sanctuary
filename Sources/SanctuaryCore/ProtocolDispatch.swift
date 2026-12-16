@@ -1,0 +1,92 @@
+/// Dispatch through a protocol requirement (decision 16 of `docs/design.md`).
+///
+/// An annotated requirement is the bound: it alone is the target. An unannotated requirement of a
+/// `public`, `open` or `package` protocol may have conformances in modules we cannot see, so a call
+/// through it is `.io` (the worst case) and the call site gets a warning. An unannotated requirement of
+/// an internal, fileprivate or private protocol stands for the conformances found in the analysed
+/// files (`.io` only when there are none).
+extension Solver {
+    /// What a call through the requirements among a call's candidates resolves to.
+    struct RequirementDispatch {
+        /// Targets whose effects are inherited: the bound, or the known implementations.
+        var targets: [FuncInfo]
+        /// Effects of the call itself.
+        var effects: [EffectName]
+    }
+
+    /// `candidates` are the nodes a call may run: requirements plus implementations. Calls with no
+    /// requirement among them are returned unchanged. `site` is where to warn. `nameBased` is set for
+    /// syntactic resolution, where same-named functions that do not implement the protocol are also
+    /// candidates and must not hide the lack of an implementation.
+    func dispatchThroughRequirements(
+        _ candidates: [FuncInfo], at site: SourceLoc, nameBased: Bool
+    ) -> RequirementDispatch {
+        let reqs = candidates.filter { $0.kind == .requirement }
+        if reqs.isEmpty { return RequirementDispatch(targets: candidates, effects: []) }
+        let annotated = reqs.filter { $0.declared != nil }
+        if !annotated.isEmpty { return RequirementDispatch(targets: annotated, effects: []) }
+        let others = candidates.filter { $0.kind != .requirement }
+        if let open = reqs.first(where: { isOpenProtocol($0.typeName) }) {
+            warnOnce(ProtocolDispatch.warning(at: site, requirement: open))
+            // The known implementations stay targets: `.io` does not cover `.clock` or `.mutableGlobal`.
+            return RequirementDispatch(targets: others, effects: ["io"])
+        }
+        let implemented =
+            nameBased ? reqs.contains { r in others.contains { implements($0, r) } } : !others.isEmpty
+        return RequirementDispatch(targets: others, effects: implemented ? [] : ["io"])
+    }
+
+    func isOpenProtocol(_ name: String?) -> Bool {
+        name.map { facts.publicProtocols.contains($0) } ?? false
+    }
+
+    /// Whether `f` is a conformance's method or a protocol-extension default of `requirement`'s protocol.
+    private func implements(_ f: FuncInfo, _ requirement: FuncInfo) -> Bool {
+        guard let owner = f.typeName, let proto = requirement.typeName, f.labels == requirement.labels else {
+            return false
+        }
+        return owner == proto || conforms(owner, to: proto, seen: [])
+    }
+
+    func conforms(_ type: String, to proto: String, seen: Set<String>) -> Bool {
+        guard let direct = facts.conforms[type], !seen.contains(type) else { return false }
+        return direct.contains(proto) || direct.contains { conforms($0, to: proto, seen: seen.union([type])) }
+    }
+
+    private func warnOnce(_ d: Diagnostic) {
+        if dispatchWarnings.insert("\(d.loc.file):\(d.loc.line):\(d.loc.column):\(d.message)").inserted {
+            diagnostics.append(d)
+        }
+    }
+}
+
+enum ProtocolDispatch {
+    static func warning(at loc: SourceLoc, requirement r: FuncInfo) -> Diagnostic {
+        let message =
+            "call to '\(r.qualifiedName)' dispatches through unannotated requirement of public protocol "
+            + "'\(r.typeName ?? "?")'; assuming '.io'\n"
+            + "note: annotate the requirement with @Pure or @Effects(...)"
+        return Diagnostic(loc: loc, severity: .warning, message: message)
+    }
+}
+
+/// `for await` over a source `AsyncSequence` (index mode).
+extension Solver {
+    /// The index records `for await` as an implicit reference to the standard library's default
+    /// `AsyncIteratorProtocol.next(isolation:)`, which calls the iterator's own `next()`, and nothing links
+    /// the two. When the same `for await` also calls a source `makeAsyncIterator()`, the iterator is a
+    /// source type, so every source `next()` of an `AsyncIteratorProtocol` conformance is a possible callee.
+    func sourceIteratorNexts(for o: IndexOcc, at key: LocKey, _ ix: IndexData) -> [FuncInfo] {
+        guard o.name == "next(isolation:)",
+            indexState.names[o.usr]?.components.contains("AsyncIteratorProtocol") == true
+        else { return [] }
+        let overSource = (ix.occurrences[key] ?? []).contains {
+            $0.name == "makeAsyncIterator()" && indexState.usrNodes[$0.usr] != nil
+        }
+        guard overSource else { return [] }
+        return facts.funcs.filter {
+            $0.kind == .function && $0.name == "next" && $0.params.isEmpty && $0.hasBody
+                && $0.typeName.map { conforms($0, to: "AsyncIteratorProtocol", seen: []) } == true
+        }
+    }
+}

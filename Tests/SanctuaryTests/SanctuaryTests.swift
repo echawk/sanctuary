@@ -117,7 +117,8 @@ private func fn(_ r: Report, _ name: String) -> FunctionReport {
         let r = try run("Protocols")
         #expect(fn(r, "useIt").violations.isEmpty)
         #expect(fn(r, "useNow").violations.map(\.effect) == ["clock"])
-        #expect(fn(r, "useUntracked").violations.map(\.effect) == ["io"])
+        // Clocky is internal and unannotated here: the union of Good.untracked and Bad.untracked (decision 16).
+        #expect(fn(r, "useUntracked").violations.isEmpty)
         let bad = r.functions.filter { $0.name.hasPrefix("Bad.tick") }
         #expect(bad.first?.violations.map(\.effect) == ["clock"])
         #expect(r.functions.first { $0.name.hasPrefix("Good.now") }?.violations.isEmpty == true)

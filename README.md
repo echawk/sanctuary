@@ -116,11 +116,52 @@ runs observers, except in the type's own initialisers. `T(...)` and every `init`
 `T`'s stored-property initialisers and `deinit`. A lazy, static or global stored property's
 initialiser runs on first read. `@Pure`/`@Effects` on a `var` covers all its accessors.
 
-Dispatch (index mode): a call to a protocol requirement reaches every known implementation,
-including protocol-extension defaults; a call to a class method reaches every override. An
-annotated requirement bounds its implementations instead (each is checked against it). An
-unannotated requirement with no known implementation is `.io`. Closures are analysed as part
-of the enclosing function, whether or not they run there.
+Dispatch: a call to a class method reaches every override. Calls through protocol requirements
+follow the rule in "Protocols and dispatch" below. Closures are analysed as part of the enclosing
+function, whether or not they run there.
+
+## Async code
+
+Concurrency adds no effects of its own. The rules, which both modes follow:
+
+| Construct | Effect |
+|---|---|
+| `await f()`, `async let`, `try await`, an actor hop | none; `f`'s own effects count |
+| a closure or task body: `Task { }`, `Task.detached { }`, `group.addTask { }` in `withTaskGroup` / `withThrowingTaskGroup`, `MainActor.run { }`, an `async` closure passed to a function | counts for the enclosing function, as every closure does |
+| `Task.sleep(for:)`, `Task.sleep(nanoseconds:)`, `ContinuousClock().sleep(for:)` | `.clock` |
+| `Task`, `TaskGroup`, `AsyncStream` and its continuation (`yield`, `finish`), checked and unsafe continuations, `withCheckedContinuation` | pure |
+| `for await x in s` | the iterator's `next()`: pure for the standard library's sequences, the source `next()` for a source `AsyncSequence` |
+| actor-isolated stored state (`await actor.x`, a write inside an actor method) | none: it is not `.mutableGlobal` |
+| a `static var`, a global `var`, `@MainActor var`, even on an actor | `.mutableGlobal`, as anywhere else |
+| calling an `async` closure parameter `body()` | unknown callee, `.io` (as for any closure parameter) |
+
+Catalog entries for these APIs carry reasons (`Swift.Task.*`, `Swift.AsyncStream.*`, `_Concurrency.*`,
+and others; the standard library demangles `Task`, `AsyncStream` and `MainActor` under `Swift`, and free
+functions such as `withTaskGroup` under `_Concurrency`). Limits: task ordering and cancellation are not
+modelled; a `for await` over a source `AsyncSequence` takes the union of every source
+`AsyncIteratorProtocol.next()` (index mode: only when the loop's `makeAsyncIterator()` is a source one;
+syntactic mode: whenever any source `next()` exists), so it is imprecise, not unsound. `resume()` with no
+arguments on a continuation is an unknown callee in syntactic mode (the name is shared with
+`URLSessionTask.resume()`); index mode resolves it.
+
+## Protocols and dispatch
+
+A call that dispatches through a protocol requirement resolves by the requirement's annotation and by
+the protocol's access level:
+
+| Requirement | Protocol | Effects of the call |
+|---|---|---|
+| annotated `@Pure` / `@Effects(...)` | any | the annotation is the bound; each conformance is checked against it; no warning |
+| unannotated | `public`, `open` or `package` | `.io` (plus the conformances' effects found in the analysed files), and a warning at the call site |
+| unannotated | internal, `fileprivate` or `private` | the union of the known conformances and protocol-extension defaults; `.io` only when there are none |
+
+The warning reads `call to 'Worker.work()' dispatches through unannotated requirement of public protocol
+'Worker'; assuming '.io'`, with the note `annotate the requirement with @Pure or @Effects(...)`. A public
+protocol can be conformed to from modules the analysis cannot see, so the closed-world union would be
+unsound. A call on a concrete type (`Idle().work()`) is not a call through the protocol: it reaches that
+implementation only and is not warned. Syntactic mode cannot tell a concrete receiver from a protocol-typed
+one (`x.work()` matches by name), so there only a type-qualified call (`Idle.make()`) is concrete.
+Property and subscript requirements are not nodes of the call graph and are not covered by this rule.
 
 ## Tests and the mutation suite
 

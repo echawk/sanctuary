@@ -61,15 +61,51 @@ carry a reason are `Catalog.documented`. They appear next to the project's in th
 
 ## Dispatch
 
-- Protocol requirement call: nodes of all implementations and protocol-extension defaults found through
-  `overrideOf`. If the requirement is annotated, it alone is the target and each implementation is
-  checked against it. If it is unannotated and has no known implementation, `.io`.
 - Class method call: the method and all overrides in the analysed files.
+- Protocol requirement call: see "Protocols and dispatch" below.
 - A requirement of a protocol declared outside the sources (`Hashable.hash(into:)`) fans out to source
   implementations; it adds the catalog's entry for the requirement, or `.io` when there is neither an
   implementation nor an entry.
 - Memberwise and implicit initialisers have no node: construction edges to the type's stored-property
   initialisers and `deinit`.
+
+## Protocols and dispatch
+
+The callee USR of a call through a protocol is the requirement; `overrideOf` relations (transitively)
+add every implementation and protocol-extension default in the analysed files. The call then resolves by
+the requirement's annotation and the protocol's access modifier (read from the declaration):
+
+- **Annotated** (`@Pure`, `@Effects(...)`): the requirement alone is the target; each implementation is
+  checked against it. No warning.
+- **Unannotated, `public` / `open` / `package` protocol**: the effects of the call are `.io` and a warning is
+  emitted at the call site (`call to 'Worker.work()' dispatches through unannotated requirement of public
+  protocol 'Worker'; assuming '.io'`). The known implementations stay targets as well, because `.io` does not
+  cover `.clock`, `.random`, `.mutableGlobal` or `.unsafe`.
+- **Unannotated, internal / `fileprivate` / `private` protocol**: the union of the known implementations;
+  `.io` when there are none.
+- **A call on a concrete type** (`Idle().work()`): the callee USR is the implementation, not the
+  requirement, so it reaches that implementation only and is never warned. Syntactic mode cannot see the
+  receiver's type, so it matches by name; only a type-qualified call is concrete there.
+
+The access level is looked up by the protocol's simple name in the analysed files. Property and subscript
+requirements are not call-graph nodes and are not covered.
+
+## Async code
+
+Calls the index records for async code resolve like any others, so `await`, `async let`, task-group
+bodies, `Task { }`, `Task.detached { }`, `MainActor.run { }` and continuation closures contribute their
+callees to the enclosing function. Qualified names to know when writing catalog entries: the standard
+library demangles `Task`, `TaskGroup`, `AsyncStream` (and its `Continuation`), `CheckedContinuation` and
+`MainActor` under `Swift` (`Swift.AsyncStream.Continuation.finish()`), while free functions live in
+`_Concurrency` (`_Concurrency.withTaskGroup(of:returning:isolation:body:)`); extension members show as
+`Swift.Task.sleep(for:tolerance:clock:)`. `Swift.Task.sleep` is `.clock`, and wins over the `Swift.Task.*`
+wildcard because exact entries are tried before wildcards.
+
+`for await x in s` is recorded as an implicit reference to `makeAsyncIterator()` and to the default
+`AsyncIteratorProtocol.next(isolation:)`, which is a different symbol from the iterator's own `next()`
+and has no relation to it. When the same loop calls a source `makeAsyncIterator()`, every source
+`next()` of an `AsyncIteratorProtocol` conformance is added as a possible callee (a union: the index does
+not say which iterator type the loop uses). Over a standard-library sequence nothing is added.
 
 ## Unsoundness that remains
 

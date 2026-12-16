@@ -20,6 +20,8 @@ final class Solver {
     /// Per type: stored-property initialisers and `deinit`, which every construction runs.
     var implicit: [String: [FuncInfo]] = [:]
     var diagnostics: [Diagnostic] = []
+    /// Call sites already warned about for an unannotated requirement of a public protocol.
+    var dispatchWarnings: Set<String> = []
     var unknownCounts: [String: Int] = [:]
     var intrinsic: [Int: [(EffectName, Witness)]] = [:]
     var edges: [Int: [(CallSite, [FuncInfo])]] = [:]

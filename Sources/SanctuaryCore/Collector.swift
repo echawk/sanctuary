@@ -1,39 +1,6 @@
 import SwiftParser
 import SwiftSyntax
 
-/// What a new call-graph node is built from.
-struct NodeSpec {
-    var name: String
-    var kind: FuncKind
-    var loc: SourceLoc
-    var hasBody: Bool
-    var params: [ParamInfo] = []
-    var paramNames: [String] = []
-    /// Attribute lists in order of precedence: the last list that names a sanctuary attribute wins.
-    var attrs: [AttributeListSyntax] = []
-    var accessor: String?
-    var runsOnRead = false
-    /// Where the owning property or subscript is declared (accessor nodes only).
-    var ownerLoc: SourceLoc?
-}
-
-/// A property or subscript whose accessors are collected as nodes.
-private struct Owner {
-    var name: String
-    var params: [ParamInfo]
-    var paramNames: [String]
-    var attrs: AttributeListSyntax
-    var runsOnRead: Bool
-    var at: SourceLoc
-
-    func spec(_ kind: FuncKind, accessor: String, at loc: SourceLoc) -> NodeSpec {
-        NodeSpec(
-            name: name, kind: kind, loc: loc, hasBody: true, params: params,
-            paramNames: paramNames + ["newValue", "oldValue"], attrs: [attrs], accessor: accessor,
-            runsOnRead: runsOnRead, ownerLoc: at)
-    }
-}
-
 /// One pass over a parsed file: declarations, call sites, annotations and
 /// mutable-global declarations. No semantic information is available.
 final class Collector: SyntaxVisitor {
@@ -106,6 +73,9 @@ final class Collector: SyntaxVisitor {
     }
     override func visitPost(_ n: EnumDeclSyntax) { leave() }
     override func visit(_ n: ProtocolDeclSyntax) -> SyntaxVisitorContinueKind {
+        if n.modifiers.contains(where: { ["public", "open", "package"].contains($0.name.text) }) {
+            facts.publicProtocols.insert(n.name.text)
+        }
         enter(name: n.name.text, inheritance: n.inheritanceClause, isProtocol: true)
         return .visitChildren
     }
@@ -450,6 +420,19 @@ final class Collector: SyntaxVisitor {
     }
     override func visit(_ n: PostfixOperatorExprSyntax) -> SyntaxVisitorContinueKind {
         addOperator(n.operator, arity: 1, at: n)
+        return .visitChildren
+    }
+
+    /// `for await x in s` runs `s.makeAsyncIterator()` and `iterator.next()`, which the syntax does not show.
+    /// A source conformance's methods are candidates; the standard library's are pure.
+    override func visit(_ n: ForStmtSyntax) -> SyntaxVisitorContinueKind {
+        guard n.awaitKeyword != nil, let f = funcStack.last else { return .visitChildren }
+        for name in ["makeAsyncIterator", "next"] {
+            f.calls.append(
+                CallSite(
+                    loc: loc(n.inKeyword), kind: .member, qualifier: nil, name: name, labels: [],
+                    display: "for await (\(name)())", sourceOnly: true))
+        }
         return .visitChildren
     }
 

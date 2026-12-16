@@ -26,6 +26,8 @@ public enum Catalog {
         "repeatElement", "sequence", "isKnownUniquelyReferenced", "withExtendedLifetime",
         "withTaskGroup", "withThrowingTaskGroup", "withCheckedContinuation",
         "withCheckedThrowingContinuation", "withTaskCancellationHandler", "swap",
+        "withUnsafeContinuation", "withUnsafeThrowingContinuation", "withDiscardingTaskGroup",
+        "withThrowingDiscardingTaskGroup",
         "withoutActuallyEscaping", "~=", "===", "!==", "&&", "||", "??", "..<", "...", "==", "!=",
     ]
 
@@ -40,6 +42,7 @@ public enum Catalog {
         "isSuperset", "update", "popLast", "popFirst", "reserveCapacity", "sum", "rounded", "squareRoot",
         "advanced", "distance", "isMultiple", "magnitude", "description", "hashValue", "hash",
         "init", "some", "none", "success", "failure", "get", "unwrap", "addTask", "yield",
+        "addTaskUnlessCancelled", "finish", "seconds", "milliseconds", "microseconds", "nanoseconds",
         "checkCancellation", "next", "makeIterator", "starts", "elementsEqual", "lexicographicallyPrecedes",
         "swapAt", "partition", "removeSubrange", "replaceSubrange", "appending",
         "addingTimeInterval", "timeIntervalSince", "timeIntervalSince1970", "date", "dateComponents",
@@ -61,6 +64,13 @@ public enum Catalog {
         // The standard library is pure except for the entries below (printing, randomness, clocks,
         // process state and unsafe memory); effectful members match first.
         d["Swift.*"] = []
+        // Concurrency types are pure apart from `Task.sleep` (listed under clock). The closure bodies they
+        // run are part of the enclosing function, so only the spawning itself is judged here.
+        for t in [
+            "Task", "MainActor", "AsyncStream", "AsyncThrowingStream", "TaskGroup", "ThrowingTaskGroup",
+            "CheckedContinuation", "UnsafeContinuation",
+        ] { d["\(t).*"] = [] }
+        for m in ["resume(returning:)", "resume(throwing:)", "resume(with:)"] { d[".\(m)"] = [] }
         d["readLine"] = ["io"]
         d["SystemRandomNumberGenerator.*"] = ["random"]
 
@@ -280,6 +290,38 @@ extension Catalog {
     /// Built-in entries keyed by qualified name, each with the reason it is trusted. They are merged into
     /// `entries` and listed by `sanctuary check --json` next to the project's own catalog.
     public static let documented: [Config.CatalogEntry] = [
+        .init(
+            symbol: "Swift.Task.sleep", effects: ["clock"],
+            reason: "suspends for a duration or until a deadline: it waits on a clock"),
+        .init(
+            symbol: "Swift.Task.*", effects: [],
+            reason:
+                "creating, awaiting, cancelling and yielding a task is scheduling; its body counts for the caller"
+        ),
+        .init(
+            symbol: "Swift.MainActor.*", effects: [],
+            reason: "hopping to the main actor is not an effect; the closure body counts for the caller"),
+        .init(
+            symbol: "Swift.TaskGroup.*", effects: [],
+            reason: "adding and awaiting child tasks is scheduling; the bodies count for the caller"),
+        .init(
+            symbol: "Swift.ThrowingTaskGroup.*", effects: [],
+            reason: "adding and awaiting child tasks is scheduling; the bodies count for the caller"),
+        .init(
+            symbol: "Swift.AsyncStream.*", effects: [],
+            reason: "a buffered in-memory sequence; yield and finish pass values to the consumer"),
+        .init(
+            symbol: "Swift.AsyncThrowingStream.*", effects: [],
+            reason: "a buffered in-memory sequence; yield and finish pass values to the consumer"),
+        .init(
+            symbol: "Swift.CheckedContinuation.*", effects: [],
+            reason: "resuming a suspended task hands it a value"),
+        .init(
+            symbol: "Swift.UnsafeContinuation.*", effects: [],
+            reason: "resuming a suspended task hands it a value"),
+        .init(
+            symbol: "_Concurrency.*", effects: [],
+            reason: "free functions such as withTaskGroup and withCheckedContinuation only run their closure"),
         .init(
             symbol: "PostgresNIO.PostgresQuery.*", effects: [],
             reason: "building a query value (SQL text and bindings); running it is a PostgresConnection call"),

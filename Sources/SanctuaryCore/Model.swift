@@ -36,6 +36,9 @@ struct CallSite {
     var display: String
     /// Calls that are certainly pure and need no lookup (array literals, closures).
     var alwaysPure = false
+    /// A call the syntax implies (`for await` runs `makeAsyncIterator()` and `next()`): resolved to
+    /// source candidates only, never to an unknown callee.
+    var sourceOnly = false
     /// Position of the callee name token (where the index records the occurrence); calls only.
     var nameLoc: SourceLoc?
     var isReference: Bool { labels == nil }
@@ -143,4 +146,6 @@ struct ProgramFacts {
     var effectDeclLocs: [EffectName: SourceLoc] = [:]
     /// Declarations of mutable global and static stored properties (the name token).
     var mutableVarLocs: [SourceLoc] = []
+    /// Protocols declared `public`, `open` or `package`: conformances outside the analysed files may exist.
+    var publicProtocols: Set<String> = []
 }

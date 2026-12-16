@@ -6,6 +6,12 @@ extension Solver {
     /// Source targets, intrinsic effects from the catalog, and whether the callee is unknown.
     func resolve(_ site: CallSite, in f: FuncInfo) -> Resolution {
         if site.alwaysPure { return ([], [], false) }
+        if site.sourceOnly {
+            let cands = (byName[site.name] ?? []).filter {
+                $0.kind == .function && $0.accepts(site.labels ?? [])
+            }
+            return (cands, [], false)
+        }
         if site.kind == .op {
             // Operators are pure unless the source declares one; unknown ones are never `.io`.
             let cands = (byName[site.name] ?? []).filter {
@@ -16,13 +22,10 @@ extension Solver {
         let isTypeCall = site.kind == .bare && site.name.first?.isUppercase == true
         var (targets, matched) = candidates(site, in: f, isTypeCall: isTypeCall)
 
-        // Unannotated protocol requirements are unknown dispatch (.io).
-        var effects: [EffectName] = []
-        targets = targets.filter { t in
-            let unknownDispatch = t.kind == .requirement && t.declared == nil
-            if unknownDispatch { effects.append("io") }
-            return !unknownDispatch
-        }
+        // Calls through protocol requirements: see ProtocolDispatch.swift.
+        let dispatched = dispatchThroughRequirements(targets, at: site.loc, nameBased: true)
+        targets = dispatched.targets
+        var effects = dispatched.effects
         let hit = catalogHit(site, isTypeCall: isTypeCall)
         if let hit, !(site.kind == .bare && matched && !isTypeCall) { effects.append(contentsOf: hit) }
         let known = matched || hit != nil || !effects.isEmpty
@@ -69,8 +72,9 @@ extension Solver {
             let own = cands.filter { $0.typeName == q }
             if !own.isEmpty { cands = own }
         }
-        // A requirement stands for all of its conformances.
-        if let req = cands.first(where: { $0.kind == .requirement }) {
+        // An annotated requirement bounds its conformances, so it stands for all of them. An unannotated
+        // one is resolved from the conformances (or `.io`), so they stay candidates.
+        if let req = cands.first(where: { $0.kind == .requirement && $0.declared != nil }) {
             let proto = req.typeName ?? ""
             cands = cands.filter {
                 $0.kind == .requirement || !(facts.conforms[$0.typeName ?? ""]?.contains(proto) ?? false)

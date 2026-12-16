@@ -142,7 +142,9 @@ extension Solver {
             addIntrinsic(
                 f, "mutableGlobal", Witness(site: site, via: nil, leaf: "mutable global '\(o.name)'"))
         }
-        var (targets, effects) = dispatch(nodes(for: o, use, in: f, ix))
+        let dispatched = dispatchThroughRequirements(nodes(for: o, use, in: f, ix), at: loc, nameBased: false)
+        var (targets, effects) = (dispatched.targets, dispatched.effects)
+        targets += sourceIteratorNexts(for: o, at: key, ix)
         if o.kind == .constructor, ix.definitions[o.usr] != nil, targets.isEmpty,
             let t = ix.parentOf[o.usr].flatMap({ ix.names[$0] })
         {
@@ -164,17 +166,6 @@ extension Solver {
             addIntrinsic(f, e, Witness(site: site, via: nil, leaf: display, unknown: unknown && e == "io"))
         }
         addEdge(f, site, targets)
-    }
-
-    /// Protocol requirements among the candidate nodes. An unannotated requirement stands for its
-    /// implementations, and with none known it is dispatch to unknown code (`.io`). An annotated one
-    /// bounds every implementation, which is checked against it separately.
-    private func dispatch(_ nodes: [FuncInfo]) -> (targets: [FuncInfo], effects: [EffectName]) {
-        let reqs = nodes.filter { $0.kind == .requirement }
-        if reqs.isEmpty { return (nodes, []) }
-        let annotated = reqs.filter { $0.declared != nil }
-        let targets = annotated.isEmpty ? nodes.filter { $0.kind != .requirement } : annotated
-        return (targets, targets.isEmpty ? ["io"] : [])
     }
 
     /// Source nodes a callee may run: the symbol's own and those of everything that overrides it or
