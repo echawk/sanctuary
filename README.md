@@ -137,6 +137,36 @@ assume:
 has the same list as `assumptions`. A violation whose effect path passes through an unchecked function or an
 assumption gets a note, `via assumption '<name>' (reason: <reason>)`.
 
+#### What to write in `symbol:`
+
+A key is the symbol's qualified name as `sanctuary` prints it in an effect path or in the unknown-callee list. Leading
+components and the argument list are optional: `NIOCore.ByteBufferAllocator.init()`, `ByteBufferAllocator.init()` and
+`ByteBufferAllocator.init` are one entry. A trailing `*` covers every symbol with that prefix. Which spelling applies
+depends on what the symbol is:
+
+| The symbol is | Write | Meaning |
+|---|---|---|
+| a C or Objective-C function, or an index-resolved call of a symbol without source (`Darwin.SIG_IGN`) | `CGMP.__gmpz_add`, a USR, `CGMP.__gmpz_*` | the call performs the listed effects |
+| a Swift function or initialiser of a dependency package (needs `--dependencies`) | `Module.Type.member(label:)` or `Module.function(label:)`, shortened as above | replaces inference: callers see exactly the listed effects, as if the function were annotated; its body is not judged. The entry is in the trust report and a violation through it gets the `via assumption` note |
+| a stored closure called as a function: a property (`allocator.reallocate(...)`), a global (`sysMalloc(...)`) or a static (`LoggingSystem.factory(...)`) | the property, never the call: `ByteBufferAllocator.reallocate`, `NIOCore.sysMalloc`, `Logging.LoggingSystem.factory` | calling it performs the listed effects. Without an entry a stored closure is an unknown callee, because its value is set elsewhere |
+| a protocol requirement, of the project, of a dependency or of the standard library | `Module.Protocol.requirement(label:)`, e.g. `FixtureDep.Record.loadRecord()`, `Sequence.withContiguousStorageIfAvailable` | the bound, as if the requirement were annotated: a call through it has exactly the listed effects, and the project's conformances are checked against it (a conformance with more effects is a violation, `required by assumed '<key>'`) |
+| a call the build did not compile (in a `#if` branch the active configuration skips) or a file outside the index | `.member`, e.g. `.withContiguousStorageIfAvailable` | such a call is read by name; the receiver's type is unknown, so only the member overlay (any receiver) can match. A qualified key does not |
+
+Two limits keep the entries honest. A function of the project itself is never replaced by an entry: it has its own
+annotation, `unchecked:` and `default_pure`. A key never matches through the built-in catalog or the pure-owner rule:
+what the catalog already knows needs no entry.
+
+`sanctuary assumptions` lists the entries of a run. An `assume:` entry that no lookup of the run used is reported as a
+warning, so a mistyped key shows up instead of silently doing nothing:
+
+```text
+warning: assume entry 'ByteBufferAllocator.realloc' matched nothing in the analysed code (check the spelling ...) [#UnusedAssumption]
+sanctuary: 41 assumptions, 1 unused
+```
+
+Run it with the same paths and `--dependencies` as `check`: an entry for a dependency function matches nothing if the
+dependency is not analysed. The JSON trust report marks the same entries with `"unused": true`. Exit code stays 0.
+
 `require_annotations` checks functions, initialisers, deinitialisers, subscripts and the accessors of computed
 properties and observers. Stored-property initialisers, local functions and closures are not checked. A
 declaration is covered when it has its own annotation, an inherited one (from its property or protocol
@@ -171,18 +201,29 @@ covers it, when it is a protocol requirement, or when it is a local function or 
 once, on its `var`, never on each accessor.
 
 What is inserted: `@Pure` when the inferred set is empty; otherwise `@Effects(...)` with every effect that another
-member implies dropped and the rest sorted by name (`{fs, io}` becomes `@Effects(.fs)`). The annotation goes on its
+member covers dropped and the rest sorted by name (`{fs, io}` becomes `@Effects(.io)`: `io` covers `fs`, so `.fs` alone would not permit the `io` half). The annotation goes on its
 own line directly above the first modifier or keyword: below the doc comment, below the existing attributes
 (`@discardableResult`, `@MainActor`, `@available`), at the declaration's indentation. `import Sanctuary` is added after
 the last import when the file lacks it. Edits go through SwiftSyntax, so the rest of the file is byte-for-byte unchanged.
 
-Output, in this order: one line per planned insertion, one line per unknown declaration, then the summary:
+Only files whose module can see the macros are edited. The rule: a module can see them when at least one of its files
+(edited or not) contains `import Sanctuary`. A module is the directory under the last `Sources` component of the path
+(SwiftPM's layout); a file outside that layout is a module of its own directory. A module with no such import may not
+depend on the library at all (for example C-interop, spike or test-support targets), and an inserted `@Pure` would break
+its build, so its files are skipped, not edited. The check reads imports only, so a module that has just gained the
+dependency needs one `import Sanctuary` by hand before annotate treats it as covered. Skipped files are listed, once
+each, with the reason, and their declarations are not counted anywhere else.
+
+Output, in this order: one line per planned insertion, one line per unknown declaration, one line per skipped file,
+then the summary:
+
 
 ```text
 Sources/App/A.swift:7: outer() -> @Pure
 Sources/App/B.swift:12: Store.total -> @Effects(.clock)
 unknown: Sources/App/C.swift:3 mystery() (first unknown callee: mystery(_:))
-annotate: 2 declarations (1 @Pure, 1 @Effects), 1 left unannotated (unknown), 2 files
+skipped: Sources/Native/D.swift (module 'Native' has no file importing Sanctuary; add the dependency and one import first)
+annotate: 2 declarations (1 @Pure, 1 @Effects), 1 left unannotated (unknown), 2 files, 1 files skipped (module cannot see Sanctuary)
 ```
 
 Exit 0 unless the usage is wrong or a file cannot be read or written. A file that does not parse stops the run before

@@ -79,7 +79,7 @@ Fixture names are `Coverage<Name>.swift` unless stated. Mutation: `corpus` is `C
 | subscripts taking closures | none | 0 | gap (closure parameter kinds of a subscript are not tracked) | none |
 | `inout` closure or `@autoclosure` parameter | — | few | covered-unknown for `@autoclosure` stored, else covered | Closures |
 | C function from a system header (`socket`, `read`, `kevent`) | dependency code | n/a to a real-world codebase itself | covered (libc catalog, round 6) | DepProject |
-| C function of another C library (`CFixture.fixture_add`) | — | few | covered-unknown (`.unknown` naming the module and symbol; `assume:` vouches) | DepProject |
+| C function of another C library (`CFixture.fixture_add`) | — | few | covered-unknown (`.unknown` naming the module and symbol; `assume:` vouches, and an unused entry is reported) | DepProject |
 | C struct field, enumerator, object-like macro, imported struct `init` | dependency code | many | covered (pure data) | DepProject |
 | public protocol declared in a dependency | `server` through Hummingbird, NIO | many | covered (closed world under `--dependencies all`, open otherwise) | DepProject |
 | dependency code the build did not compile (other platform, inactive `#if`) | swift-nio, swift-collections | ~1.9k functions in `server/` | covered by name inside its own package (a project call to it is not traced) | none |
@@ -127,3 +127,13 @@ Fixture names are `Coverage<Name>.swift` unless stated. Mutation: `corpus` is `C
 1. `@dynamicMemberLookup`: unused in a real-world codebase, not modelled.
 2. A source `Sequence`'s generic algorithms (`map`, `filter`) reach the iterator only through the union.
 3. Subscript parameters of function type are not tracked as closure parameters.
+
+## `assume:` coverage
+
+| Construct | Where | Status | Fixture |
+|---|---|---|---|
+| stored closure property, global or static called as a function (`allocator.reallocate(...)`, `sysMalloc(...)`, `LoggingSystem.factory(...)`) | swift-nio, swift-log under `server/` | covered-unknown by default; `assume:` keyed by the property vouches | AssumeTests |
+| Swift function of a dependency | any | `assume:` replaces inference, trust report and `via assumption` note | AssumeTests |
+| requirement (project, dependency, standard library) | `Sequence.withContiguousStorageIfAvailable`, `InventorySource` | `assume:` is the bound; project conformances are checked against it | AssumeTests |
+| call read by name in an inactive `#if` branch | `HTTPField.Value.legalize` (swift-http-types) | `assume:` only by the `.member` overlay | AssumeTests |
+| `assume:` entry that matches nothing | any | warning from `sanctuary assumptions`, `"unused": true` in the JSON | AssumeTests |

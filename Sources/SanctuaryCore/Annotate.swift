@@ -54,13 +54,16 @@ public struct AnnotatePlan: Sendable {
     public var unplaced: [SourceLoc] = []
     /// The new text of every file that gets an edit. Files without edits are absent.
     public var rewritten: [String: String] = [:]
+    /// Files left alone because their module cannot see the `Sanctuary` macros, with the reason.
+    public var skipped: [SkippedFile] = []
 
-    /// One line per planned insertion, then one per unknown declaration.
+    /// One line per planned insertion, one per unknown declaration, then one per skipped file.
     public var outputLines: [String] {
         edits.map { "\($0.file):\($0.line): \($0.name) -> \($0.annotation)" }
             + unknown.map { u in
                 "unknown: \(u.file):\(u.line) \(u.name) (first unknown callee: \(u.callee ?? "?"))"
             }
+            + skipped.map { "skipped: \($0.file) (\($0.reason))" }
     }
 
     public var summary: String {
@@ -68,6 +71,7 @@ public struct AnnotatePlan: Sendable {
         let files = Set(edits.map(\.file)).count
         return "annotate: \(edits.count) declarations (\(pure) @Pure, \(edits.count - pure) @Effects), "
             + "\(unknown.count) left unannotated (unknown), \(files) files"
+            + (skipped.isEmpty ? "" : ", \(skipped.count) files skipped (module cannot see Sanctuary)")
     }
 }
 
@@ -77,13 +81,21 @@ public struct AnnotatePlan: Sendable {
 public enum Annotator {
     /// The plan for `sites` over `inputs`. `only` restricts the files that are edited (glob patterns, as in
     /// `require_annotations`); an empty list edits every file. Dependency inputs are never edited.
-    public static func plan(_ inputs: [SourceInput], sites: [AnnotationSite], only: [String] = [])
-        -> AnnotatePlan
-    {
+    ///
+    /// With `checkModules`, a file is edited only when its module can see the macros (see `ModuleVisibility`);
+    /// the others are listed in `skipped`, once each, with the reason, and none of their declarations is planned.
+    public static func plan(
+        _ inputs: [SourceInput], sites: [AnnotationSite], only: [String] = [], checkModules: Bool = false
+    ) -> AnnotatePlan {
         var plan = AnnotatePlan()
         var pendingByFile: [String: [SourceLoc: AttributeSyntax]] = [:]
-        let editable = { (file: String) in only.isEmpty || only.contains { globMatches($0, file) } }
-        for s in sites where editable(s.file) && !s.covered {
+        let visibility = ModuleVisibility(inputs)
+        var skipped: [String: String] = [:]
+        for s in sites where !s.covered && (only.isEmpty || only.contains { globMatches($0, s.file) }) {
+            if checkModules, let reason = visibility.reasonInvisible(s.file) {
+                skipped[s.file] = reason
+                continue
+            }
             if s.effects.contains("unknown") {
                 plan.unknown.append(
                     UnknownDeclaration(file: s.file, line: s.key.line, name: s.name, callee: s.unknownCallee))
@@ -100,6 +112,7 @@ public enum Annotator {
                 AnnotationEdit(file: s.file, line: s.key.line, name: s.name, annotation: annotation))
             pendingByFile[s.file, default: [:]][s.key] = attribute
         }
+        plan.skipped = skipped.keys.sorted().map { SkippedFile(file: $0, reason: skipped[$0] ?? "") }
         plan.edits.sort { ($0.file, $0.line) < ($1.file, $1.line) }
         plan.unknown.sort { ($0.file, $0.line) < ($1.file, $1.line) }
 
@@ -330,6 +343,58 @@ extension Solver {
                 covered: nodes.contains { $0.declared != nil || !requirements(for: $0).isEmpty },
                 effects: model.minimal(inferred),
                 unknownCallee: unknownNode.map { unknownOrigin($0, "unknown").leaf })
+        }
+    }
+}
+
+/// A file `annotate` did not edit, and why.
+public struct SkippedFile: Sendable, Equatable {
+    public var file: String
+    public var reason: String
+}
+
+/// Which files can take `@Pure` and `@Effects`: those of a module that can see the `Sanctuary` macros.
+///
+/// The rule: a module can see them when at least one of its files, edited or not, imports `Sanctuary`. A module
+/// whose files import it depends on the library, so `import Sanctuary` in another of its files resolves; a module
+/// no file of which imports it may not depend on it (a real-world codebase: CInterop, SQLSpike, TestSupport), and
+/// an inserted macro would break its build. The cost is that a module adopting the tool needs the dependency and
+/// one `import Sanctuary` by hand first; the skip reason says so. A module is the directory under the last
+/// `Sources` component of the path (SwiftPM's layout); a file outside that layout is a module of its own directory.
+struct ModuleVisibility {
+    private var importing: Set<String> = []
+
+    init(_ inputs: [SourceInput]) {
+        for input in inputs where input.package == nil && Self.importsSanctuary(input.text) {
+            importing.insert(Self.module(of: input.path))
+        }
+    }
+
+    /// Nil when `file`'s module imports `Sanctuary` somewhere; otherwise the reason it cannot be edited.
+    func reasonInvisible(_ file: String) -> String? {
+        let module = Self.module(of: file)
+        if importing.contains(module) { return nil }
+        let name = module.split(separator: "/").last.map(String.init) ?? module
+        return "module '\(name)' has no file importing Sanctuary; add the dependency and one import first"
+    }
+
+    /// The module directory of `path`.
+    static func module(of path: String) -> String {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        if let i = parts.lastIndex(of: "Sources"), i + 2 < parts.count {
+            return parts[...(i + 1)].joined(separator: "/")
+        }
+        return parts.dropLast().joined(separator: "/")
+    }
+
+    /// A line `import Sanctuary` or `@_exported import Sanctuary`, not in a comment.
+    static func importsSanctuary(_ text: String) -> Bool {
+        text.split(separator: "\n", omittingEmptySubsequences: true).contains { line in
+            let t = line.drop { $0 == " " || $0 == "\t" }
+            let rest = t.hasPrefix("@_exported") ? t.dropFirst("@_exported".count).drop { $0 == " " } : t
+            guard rest.hasPrefix("import ") else { return false }
+            let name = rest.dropFirst("import ".count).drop { $0 == " " }
+            return name == "Sanctuary" || name.hasPrefix("Sanctuary ") || name.hasPrefix("Sanctuary//")
         }
     }
 }

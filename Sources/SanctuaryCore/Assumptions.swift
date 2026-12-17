@@ -28,7 +28,7 @@ extension Solver {
             out.append(
                 TrustAssumption(
                     kind: "assume", symbolOrFunction: e.symbol, effects: e.effects.sorted(),
-                    reason: e.reason, locOrConfig: "config"))
+                    reason: e.reason, locOrConfig: "config", unused: !usedAssumptions.contains(e.symbol)))
         }
         for e in config.catalog {
             out.append(
@@ -62,4 +62,39 @@ extension Solver {
     static func symbolMatches(_ pattern: String, _ name: String) -> Bool {
         pattern.hasSuffix("*") ? name.hasPrefix(pattern.dropLast()) : pattern == name
     }
+}
+
+extension Solver {
+    /// `via assumption` notes for the assumptions on an effect path: unchecked callees, and assume or catalog
+    /// entries that name the leaf.
+    func assumptionNotes(_ f: FuncInfo, _ e: EffectName) -> [Diagnostic.Note] {
+        var notes: [Diagnostic.Note] = []
+        var cur = f
+        var seen: Set<Int> = [f.id]
+        var leafLoc = f.loc
+        while let w = wit[cur.id]?[e] {
+            leafLoc = w.site.loc
+            guard let g = w.via else {
+                if let key = w.assumed, let a = assumeEntry(key) {
+                    notes.append(assumptionNote(a.symbol, a.reason, at: leafLoc))
+                } else if let a = assumption(matching: w.leaf, usr: w.usr) {
+                    notes.append(assumptionNote(a.name, a.reason, at: leafLoc))
+                }
+                break
+            }
+            if let reason = g.unchecked {
+                notes.append(assumptionNote(g.qualifiedName, reason, at: w.site.loc))
+            } else if let key = assumedNodes[g.id], let a = assumeEntry(key) {
+                notes.append(assumptionNote(a.symbol, a.reason, at: w.site.loc))
+            }
+            if g.declared != nil || !seen.insert(g.id).inserted { break }
+            cur = g
+        }
+        return notes
+    }
+
+    func assumptionNote(_ name: String, _ reason: String, at loc: SourceLoc) -> Diagnostic.Note {
+        .init(loc: loc, message: "via assumption '\(name)' (reason: \(reason))")
+    }
+
 }

@@ -164,15 +164,20 @@ public enum Catalog {
         return d
     }()
 
-    /// Effects of a known API, or nil when the catalog has no entry.
+    /// Effects of a known API, or nil when the catalog has no entry. `hit` is told the key of the project entry
+    /// (`extra`) that answered, so unused `assume:` entries can be reported.
     static func lookup(
-        qualifier: String?, bare: Bool, name: String, labels: [String]?, extra: [String: [EffectName]]
+        qualifier: String?, bare: Bool, name: String, labels: [String]?, extra: [String: [EffectName]],
+        hit: ((String) -> Void)? = nil
     ) -> [EffectName]? {
         // A reference to `T.init` without arguments may be any initialiser of `T`: take the union of their effects.
         if name == "init", labels == nil, let q = qualifier {
             let all = (extra.merging(entries) { a, _ in a }).filter { $0.key.hasPrefix("\(q).init(") }
             let effects = Set(all.values.flatMap { $0 })
-            if !effects.isEmpty { return effects.sorted() }
+            if !effects.isEmpty {
+                markHits(Array(all.keys), extra: extra, hit: hit)
+                return effects.sorted()
+            }
         }
         var keys: [String] = []
         let sig = labels.map { "(" + $0.map { $0 == "_" ? "_:" : "\($0):" }.joined() + ")" }
@@ -189,18 +194,31 @@ public enum Catalog {
         if let sig { keys.append(".\(name)\(sig)") }
         keys.append(".\(name)")
         for k in keys {
-            if let v = extra[k] { return v }
+            if let v = extra[k] {
+                hit?(k)
+                return v
+            }
             if let v = entries[k] { return v }
         }
         let dotted = (qualifier.map { [$0] } ?? []) + [name]
-        return prefixAssumption(dotted.joined(separator: "."), extra: extra)
+        return prefixAssumption(dotted.joined(separator: "."), extra: extra, hit: hit)
+    }
+
+    /// Tells `hit` which of `keys` are project entries.
+    private static func markHits(_ keys: [String], extra: [String: [EffectName]], hit: ((String) -> Void)?) {
+        for k in keys where extra[k] != nil { hit?(k) }
     }
 
     /// The effects of the first `assume` entry whose `Prefix*` pattern covers `name` (a qualified name).
-    static func prefixAssumption(_ name: String, extra: [String: [EffectName]]) -> [EffectName]? {
+    static func prefixAssumption(
+        _ name: String, extra: [String: [EffectName]], hit: ((String) -> Void)? = nil
+    ) -> [EffectName]? {
         for (pattern, effects) in extra.sorted(by: { $0.key < $1.key })
         where pattern.hasSuffix("*") && !pattern.hasSuffix(".*") {
-            if name.hasPrefix(pattern.dropLast()) { return effects }
+            if name.hasPrefix(pattern.dropLast()) {
+                hit?(pattern)
+                return effects
+            }
         }
         return nil
     }
@@ -241,13 +259,13 @@ extension Catalog {
         ])
 
     /// The keys a qualified name is looked up under, most specific first.
-    private struct Keys {
+    struct Keys {
         var exact: [String] = []
         var overlay: [String] = []
         var wild: [String] = []
     }
 
-    private static func keys(for q: QualifiedName, extra: [String: [EffectName]]) -> Keys {
+    static func keys(for q: QualifiedName, extra: [String: [EffectName]]) -> Keys {
         let member = q.member
         let owners = Array(q.components.dropLast())
         var k = Keys()
@@ -280,10 +298,10 @@ extension Catalog {
     /// leading components dropped (`Type.member`). Order of the passes: the project's exact entries and
     /// wildcards, the built-in exact entries, member overlays that add effects to any receiver
     /// (`.random`, `.now`), built-in `Owner.*` wildcards, and finally the pure owners.
-    static func lookup(qualified q: QualifiedName, extra: [String: [EffectName]], usr: String)
-        -> [EffectName]?
-    {
-        if let v = lookupSpelling(q, extra: extra, usr: usr) { return v }
+    static func lookup(
+        qualified q: QualifiedName, extra: [String: [EffectName]], usr: String, hit: ((String) -> Void)? = nil
+    ) -> [EffectName]? {
+        if let v = lookupSpelling(q, extra: extra, usr: usr, hit: hit) { return v }
         // An Objective-C class is named without its `NS` prefix (`Foundation.Number`), but Swift keeps it for
         // most of them (`NSNumber`, `NSObject`), and the catalog spells the Swift name. The class is the same.
         if usr.hasPrefix("c:objc("), q.components.count >= 2, q.components[0] == "Foundation",
@@ -291,18 +309,21 @@ extension Catalog {
         {
             var alt = q
             alt.components[1] = "NS" + q.components[1]
-            return lookupSpelling(alt, extra: extra, usr: usr)
+            return lookupSpelling(alt, extra: extra, usr: usr, hit: hit)
         }
         return nil
     }
 
-    private static func lookupSpelling(_ q: QualifiedName, extra: [String: [EffectName]], usr: String)
-        -> [EffectName]?
-    {
-        if let v = extra[usr] { return v }
+    private static func lookupSpelling(
+        _ q: QualifiedName, extra: [String: [EffectName]], usr: String, hit: ((String) -> Void)?
+    ) -> [EffectName]? {
+        if let v = extra[usr] {
+            hit?(usr)
+            return v
+        }
         guard !q.components.isEmpty else { return nil }
         let k = keys(for: q, extra: extra)
-        if let v = projectOrBuiltin(q, k, extra: extra) { return v }
+        if let v = projectOrBuiltin(q, k, extra: extra, hit: hit) { return v }
         if isCValue(usr: usr, qualified: q) { return [] }
         return q.components.dropLast().contains(where: pureOwners.contains) ? [] : nil
     }
@@ -310,13 +331,24 @@ extension Catalog {
     /// The passes of `lookup(qualified:)` before the pure-owner fallback, in order: the project's exact and
     /// wildcard entries, its `Prefix*` assumptions, the built-in exact entries, the overlays and the built-in
     /// wildcards.
-    private static func projectOrBuiltin(_ q: QualifiedName, _ k: Keys, extra: [String: [EffectName]])
-        -> [EffectName]?
-    {
-        for key in k.exact + k.wild { if let v = extra[key] { return v } }
-        if let v = prefixAssumption(q.components.joined(separator: "."), extra: extra) { return v }
+    private static func projectOrBuiltin(
+        _ q: QualifiedName, _ k: Keys, extra: [String: [EffectName]], hit: ((String) -> Void)?
+    ) -> [EffectName]? {
+        for key in k.exact + k.wild {
+            if let v = extra[key] {
+                hit?(key)
+                return v
+            }
+        }
+        if let v = prefixAssumption(q.components.joined(separator: "."), extra: extra, hit: hit) { return v }
         for key in k.exact { if let v = entries[key] { return v } }
-        for key in k.overlay { if let v = extra[key] ?? entries[key] { return v } }
+        for key in k.overlay {
+            if let v = extra[key] {
+                hit?(key)
+                return v
+            }
+            if let v = entries[key] { return v }
+        }
         for key in k.wild { if let v = entries[key] { return v } }
         return nil
     }

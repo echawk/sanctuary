@@ -326,13 +326,24 @@ func printAssumptions(_ report: Report, all: Bool) {
         print(line(a.kind, a.symbolOrFunction, a.effects, a.reason, a.locOrConfig))
     }
     var count = report.trust.assumptions.count
+    // An entry that no lookup used is usually a spelling that matches nothing. It stays a warning: the entry may be
+    // for code outside the analysed paths.
+    let unused = report.trust.assumptions.filter { $0.kind == "assume" && $0.unused }
+    for a in unused {
+        print(
+            "warning: assume entry '\(a.symbolOrFunction)' matched nothing in the analysed code "
+                + "(check the spelling against 'sanctuary assumptions' in the README, and that the dependency "
+                + "or path it names is analysed) [#UnusedAssumption]")
+    }
     if all {
         for e in Catalog.builtinListing() {
             print(line("builtin", e.symbol, e.effects, e.reason ?? "shipped catalog", "builtin"))
             count += 1
         }
     }
-    print("sanctuary: \(count) assumptions" + (all ? " (including built-in entries)" : ""))
+    print(
+        "sanctuary: \(count) assumptions" + (all ? " (including built-in entries)" : "")
+            + (unused.isEmpty ? "" : ", \(unused.count) unused"))
 }
 
 /// `sanctuary assumptions`: analyses the paths and prints the assumptions. Never returns.
@@ -358,7 +369,8 @@ func runAnnotate(_ args: [String]) -> Never {
         if !analysis.report.parseErrors.isEmpty {
             fail("sanctuary: \(analysis.report.parseErrors.count) parse errors")
         }
-        let plan = Annotator.plan(analysis.inputs, sites: analysis.sites, only: options.only)
+        let plan = Annotator.plan(
+            analysis.inputs, sites: analysis.sites, only: options.only, checkModules: true)
         if !plan.unplaced.isEmpty {
             for loc in plan.unplaced {
                 FileHandle.standardError.write(

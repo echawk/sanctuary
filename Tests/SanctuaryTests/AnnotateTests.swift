@@ -156,8 +156,9 @@ private func check(_ text: String, config: Config = requireAll) -> Report {
         #expect(r.functions.first { $0.name.hasPrefix("answer(") }?.violations.map(\.effect) == ["clock"])
     }
 
-    /// Implied effects are dropped: file I/O and `readLine` infer `{fs, io}`, which becomes `@Effects(.fs)`.
-    @Test func impliedEffectsAreDropped() {
+    /// Covered effects are dropped: file I/O and `readLine` infer `{fs, io}`, which becomes `@Effects(.io)`, because
+    /// `io` covers `fs` and `.fs` alone would not permit `readLine` (annotate and check once disagreed here).
+    @Test func coveredEffectsAreDropped() {
         let text = """
             func load() -> String {
                 (try? String(contentsOfFile: "x")) ?? (readLine() ?? "")
@@ -166,15 +167,95 @@ private func check(_ text: String, config: Config = requireAll) -> Report {
         let r = check(text)
         let inferred = r.functions.first { $0.name.hasPrefix("load(") }?.inferred ?? []
         #expect(inferred.contains("fs") && inferred.contains("io"), "the raw set is {fs, io}: \(inferred)")
-        #expect(plan(text).edits.map(\.annotation) == ["@Effects(.fs)"])
+        #expect(plan(text).edits.map(\.annotation) == ["@Effects(.io)"])
     }
 
-    @Test func minimalDropsImpliedEffects() {
+    /// The round trip: what annotate writes always checks clean, here for a function whose effects an umbrella covers.
+    @Test func annotatedOutputChecksClean() {
+        let text = """
+            func load() -> String {
+                (try? String(contentsOfFile: "x")) ?? (readLine() ?? "")
+            }
+            func save(_ s: String) {
+                try? s.write(toFile: "x", atomically: true, encoding: .utf8)
+                print(s)
+            }
+            """
+        let out = rewritten(text)
+        let r = check(out)
+        #expect(r.functions.flatMap(\.violations).isEmpty, "violations: \(r.functions.flatMap(\.violations))")
+        #expect(r.diagnostics.filter { $0.severity == .error }.isEmpty)
+    }
+
+    /// For every set over a model with an umbrella and a user effect, the declaration annotate writes permits each
+    /// member of the set, and no smaller subset does.
+    @Test func minimalPermitsEveryMemberAndIsSmallest() {
         let model = EffectModel(userEffects: ["weather": ["net"]])
-        #expect(model.minimal(["fs", "io"]) == ["fs"])
-        #expect(model.minimal(["clock", "fs", "io"]) == ["clock", "fs"])
-        #expect(model.minimal(["net", "weather"]) == ["weather"])
+        let names = ["io", "fs", "net", "db", "env", "log", "clock", "weather", "random"]
+        for mask in 1..<(1 << names.count) {
+            let set = Set(names.indices.filter { mask & (1 << $0) != 0 }.map { names[$0] })
+            let declared = Set(model.minimal(set))
+            #expect(set.allSatisfy { model.allows(declared, $0) }, "\(set.sorted()) -> \(declared.sorted())")
+            for drop in declared {
+                let smaller = declared.subtracting([drop])
+                #expect(!set.allSatisfy { model.allows(smaller, $0) }, "\(declared.sorted()) not smallest")
+            }
+        }
+    }
+
+    @Test func minimalDropsCoveredEffects() {
+        let model = EffectModel(userEffects: ["weather": ["net"]])
+        #expect(model.minimal(["fs", "io"]) == ["io"])
+        #expect(model.minimal(["clock", "fs", "io"]) == ["clock", "io"])
+        #expect(model.minimal(["net", "weather"]) == ["net"])
+        #expect(model.minimal(["db", "fs"]) == ["db", "fs"])
         #expect(model.minimal(["random", "clock"]) == ["clock", "random"])
+    }
+
+    // MARK: modules that cannot see the macros
+
+    private static let sourcesLayout = [
+        "pkg/Sources/Has/A.swift":
+            "import Foundation\nimport Sanctuary\n\nfunc stamped() -> Double { Date().timeIntervalSince1970 }\n",
+        "pkg/Sources/Has/B.swift": "func one() -> Int { 1 }\n",
+        "pkg/Sources/Lacks/C.swift": "func two() -> Int { 2 }\n",
+        "pkg/Sources/Lacks/Sub/D.swift": "func three() -> Int { 3 }\n",
+    ]
+
+    private func modulePlan(_ files: [String: String], only: [String] = []) -> AnnotatePlan {
+        let inputs = files.sorted { $0.key < $1.key }.map { SourceInput(path: $0.key, text: $0.value) }
+        let (_, sites) = Analyzer.analyzeWithSites(inputs, config: requireAll)
+        return Annotator.plan(inputs, sites: sites, only: only, checkModules: true)
+    }
+
+    /// A file is edited when any file of its module imports Sanctuary (here B, which has no import itself); the
+    /// files of a module with no such import are left alone and listed with the reason, whatever their depth.
+    @Test func filesOfModulesWithoutTheImportAreSkipped() {
+        let p = modulePlan(Self.sourcesLayout)
+        #expect(Set(p.edits.map(\.file)) == ["pkg/Sources/Has/A.swift", "pkg/Sources/Has/B.swift"])
+        #expect(p.skipped.map(\.file) == ["pkg/Sources/Lacks/C.swift", "pkg/Sources/Lacks/Sub/D.swift"])
+        #expect(
+            p.skipped.allSatisfy { $0.reason.contains("module 'Lacks'") && $0.reason.contains("Sanctuary") })
+        #expect(p.rewritten["pkg/Sources/Lacks/C.swift"] == nil)
+        #expect(p.rewritten["pkg/Sources/Has/B.swift"]?.contains("import Sanctuary") == true)
+        #expect(p.outputLines.contains { $0.hasPrefix("skipped: pkg/Sources/Lacks/C.swift (") })
+        #expect(
+            p.summary.hasSuffix("2 files skipped (module cannot see Sanctuary)"), Comment(rawValue: p.summary)
+        )
+    }
+
+    /// The rule does not read `--only`: a file the globs exclude is neither edited nor reported as skipped.
+    @Test func onlyStillRestrictsBeforeTheModuleRule() {
+        let p = modulePlan(Self.sourcesLayout, only: ["pkg/Sources/Has/**"])
+        #expect(p.skipped.isEmpty)
+        #expect(p.edits.count == 2)
+    }
+
+    /// A comment or a string that mentions the import does not count.
+    @Test func aCommentedImportDoesNotCount() {
+        var files = Self.sourcesLayout
+        files["pkg/Sources/Lacks/C.swift"] = "// import Sanctuary\nfunc two() -> Int { 2 }\n"
+        #expect(modulePlan(files).skipped.map(\.file).contains("pkg/Sources/Lacks/C.swift"))
     }
 
     // MARK: what is skipped
@@ -294,9 +375,10 @@ private func check(_ text: String, config: Config = requireAll) -> Report {
         try "require_annotations: [\"**\"]\n".write(
             to: dir.appendingPathComponent(".sanctuary.yml"), atomically: true, encoding: .utf8)
         let file = dir.appendingPathComponent("Sample.swift")
-        try
-            "import Foundation\n\nfunc stamp() -> Double { Date().timeIntervalSince1970 }\n\nfunc pure() -> Int { 1 }\n"
-            .write(to: file, atomically: true, encoding: .utf8)
+        let source =
+            "import Foundation\nimport Sanctuary\n\nfunc stamp() -> Double { Date().timeIntervalSince1970 }\n"
+            + "\nfunc pure() -> Int { 1 }\n"
+        try source.write(to: file, atomically: true, encoding: .utf8)
 
         let first = try runAnnotate(binary, ["annotate", "--write", "Sample.swift"], in: dir)
         #expect(first.status == 0, "\(first.out)")

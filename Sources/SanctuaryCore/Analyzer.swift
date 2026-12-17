@@ -105,9 +105,12 @@ public struct TrustAssumption: Sendable, Codable, Equatable {
     public var reason: String
     /// `file:line` for an `unchecked` function, `config` for an entry of `.sanctuary.yml`.
     public var locOrConfig: String
+    /// An `assume` entry that no lookup of the run used: most likely a spelling that matches nothing.
+    public var unused: Bool = false
 
     enum CodingKeys: String, CodingKey {
         case kind, effects, reason
+        case unused
         case symbolOrFunction = "symbol_or_function"
         case locOrConfig = "loc_or_config"
     }

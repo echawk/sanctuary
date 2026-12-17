@@ -262,7 +262,9 @@ private func runCLI(_ args: [String], in dir: URL) throws -> CLIRun {
         #expect(plain.out.contains("unchecked 'stamp()' effects=[] reason: clock only for logs"))
         #expect(plain.out.contains("assume 'CGMP.__gmpz_*' effects=[] reason: GMP values"))
         #expect(plain.out.contains("convention: text conversions are pure"))
-        #expect(plain.out.hasSuffix("sanctuary: 3 assumptions\n"))
+        // The entry names code the analysed paths do not contain, so it is reported as unused.
+        #expect(plain.out.contains("warning: assume entry 'CGMP.__gmpz_*' matched nothing"))
+        #expect(plain.out.hasSuffix("sanctuary: 3 assumptions, 1 unused\n"))
         #expect(!plain.out.contains("builtin"))
 
         let all = try runCLI(["assumptions", "--all", "--config", "cfg.yml", "Sources"], in: dir)

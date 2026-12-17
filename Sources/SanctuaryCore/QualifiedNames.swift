@@ -143,7 +143,7 @@ enum QualifiedNames {
         guard !symbols.isEmpty,
             let swift = try? IndexStoreLocator.run("/usr/bin/xcrun", ["--find", "swift-demangle"])
         else { return [] }
-        let dir = scratch + "/demangle-\(getpid())"
+        let dir = scratch + "/demangle-\(getpid())-\(UUID().uuidString)"
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(atPath: dir) }
         let input = dir + "/in.txt"

@@ -61,12 +61,13 @@ extension Solver {
     private func catalogHit(_ site: CallSite, isTypeCall: Bool) -> [EffectName]? {
         if isTypeCall {
             return Catalog.lookup(
-                qualifier: site.name, bare: false, name: "init", labels: site.labels, extra: extra)
+                qualifier: site.name, bare: false, name: "init", labels: site.labels, extra: extra,
+                hit: noteAssumption)
         }
         return Catalog.lookup(
             qualifier: site.qualifier, bare: site.kind == .bare, name: site.name,
             labels: site.labels ?? site.refLabels,
-            extra: extra)
+            extra: extra, hit: noteAssumption)
     }
 
     private func candidates(

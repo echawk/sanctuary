@@ -186,6 +186,21 @@ The core catalog no longer lists PostgresNIO, SQLKit, sqlite-kit, NIO bootstraps
 Hummingbird. Without `--dependencies` those libraries are `.unknown`; the project may list them under `catalog:`
 or `assume:`.
 
+Where an `assume:` entry is looked up, by kind of symbol. Before this change only the first row was; the other three
+were skipped because the symbol has source, or no occurrence of its own, so the entry was never consulted:
+
+| Symbol | Looked up | Spelling (see the README table) |
+|---|---|---|
+| no source: C function, toolchain symbol | at the call occurrence, by qualified name or USR | `CFixture.fixture_add`, `c:@F@fixture_add`, `Pfx*` |
+| Swift function, initialiser or requirement with source (a dependency, or any requirement) | before the solve, on the node: it is given the entry's effects as a declared bound | `Module.Type.member(label:)` |
+| stored closure property, global or static called as a function | at the call site, by the property's name (the index has the property, not a callee) | `Type.property`, `Module.global` |
+| standard-library requirement implemented by project types | at the call occurrence, and again on every project conformance (`ix.overriders`) | `Sequence.withContiguousStorageIfAvailable` |
+| call in a `#if` branch the build skipped, or in a file outside the index | by name, with no receiver type | `.member` only |
+
+The module-qualified names of source symbols come from demangling their USRs, which costs one `swift-demangle` run
+over the dependency functions, requirements and called stored properties; it is skipped when the config has no
+`assume:` entry. Which entries answered a lookup is recorded, so `sanctuary assumptions` can warn about the rest.
+
 ### Callback unions are scoped to a package
 
 `sorted()`, `Set.insert`, string interpolation and `JSONEncoder` call back into source (`<`, `hash(into:)`,

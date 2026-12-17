@@ -27,6 +27,8 @@ struct IndexState {
     /// External-looking USRs that are members of source types: the compiler synthesised them
     /// (`rawValue`, `allCases`, memberwise and Codable members).
     var synthesized: Set<String> = []
+    /// Qualified names of source symbols an `assume:` entry may be keyed by (AssumeSymbols.swift).
+    var sourceNames: [String: QualifiedName] = [:]
 }
 
 /// What a resolved external callee is: unknown, or where its `.unknown` comes from, and its USR.
@@ -34,6 +36,14 @@ struct Callee {
     var unknown: Bool
     var origin: String?
     var usr: String
+    var assumed: String?
+}
+
+/// What a call resolved to so far: the source nodes it runs, its own effects and what the callee is.
+struct ExternalState {
+    var targets: [FuncInfo]
+    var effects: [EffectName]
+    var callee: Callee
 }
 
 /// Type-resolved call resolution. Every call and reference occurrence inside a body is attributed to its
@@ -55,6 +65,8 @@ extension Solver {
             ($0.file, $0.line, $0.column) < ($1.file, $1.line, $1.column)
         }
         nameExternalSymbols(ix, keys)
+        nameSourceSymbols(ix)
+        applyAssumptions(ix)
         for key in keys {
             let occs = ix.occurrences[key] ?? []
             let hasStorageUse = occs.contains { $0.isStorage && !$0.roles.isDisjoint(with: [.read, .write]) }
@@ -210,22 +222,35 @@ extension Solver {
         {
             targets = implicit[t] ?? []
         }
-        var unknown = false
-        let isSource = ix.definitions[o.usr] != nil || indexState.synthesized.contains(o.usr)
-        if !isSource {
+        var state = ExternalState(
+            targets: targets, effects: effects,
+            callee: Callee(unknown: false, origin: dispatched.origin, usr: o.usr))
+        if !(ix.definitions[o.usr] != nil || indexState.synthesized.contains(o.usr)) {
             let qn = q ?? QualifiedName(components: [QualifiedNames.baseName(of: o.name)], signature: "")
-            if let hit = Catalog.lookup(qualified: qn, extra: extra, usr: o.usr) {
-                effects += hit
-            } else if targets.isEmpty, effects.isEmpty {
-                effects.append("unknown")
-                unknown = true
-                countUnknown(display, in: f)
-            }
-            targets += callbackTargets(external: qn, kindOfSymbol: o, from: f, at: loc)
+            external(o, qn, display: display, in: f, &state)
+            state.targets += callbackTargets(external: qn, kindOfSymbol: o, from: f, at: loc)
         }
-        addCallEffects(
-            effects, site, callee: Callee(unknown: unknown, origin: dispatched.origin, usr: o.usr), in: f)
-        addEdge(f, site, targets)
+        addCallEffects(state.effects, site, callee: state.callee, in: f)
+        addEdge(f, site, state.targets)
+    }
+
+    /// The effects of a callee the sources do not define: an `assume:` entry (for a requirement it is the bound, so
+    /// the conformances stand for nothing here; the project's own are checked against it, see `applyAssumptions`),
+    /// else the catalog, else `.unknown`.
+    private func external(
+        _ o: IndexOcc, _ qn: QualifiedName, display: String, in f: FuncInfo, _ s: inout ExternalState
+    ) {
+        if let a = assumedExternal(qn, usr: o.usr) {
+            s.effects += a.effects
+            s.callee.assumed = a.key
+            if indexData?.overriders[o.usr] != nil { s.targets = [] }
+        } else if let hit = Catalog.lookup(qualified: qn, extra: extra, usr: o.usr, hit: noteAssumption) {
+            s.effects += hit
+        } else if s.targets.isEmpty, s.effects.isEmpty {
+            s.effects.append("unknown")
+            s.callee.unknown = true
+            countUnknown(display, in: f)
+        }
     }
 
     /// Records the intrinsic effects of one resolved callee. A `.unknown` is an unknown callee only when
@@ -236,7 +261,7 @@ extension Solver {
         for e in effects {
             let w = Witness(
                 site: site, via: nil, leaf: site.display, unknown: callee.unknown && e == "unknown",
-                origin: callee.unknown ? nil : callee.origin, usr: callee.usr)
+                origin: callee.unknown ? nil : callee.origin, usr: callee.usr, assumed: callee.assumed)
             addIntrinsic(f, e, w)
         }
     }
@@ -310,7 +335,7 @@ extension Solver {
             let valueCall =
                 occs.isEmpty
                 || occs.contains { ($0.kind == .parameter || $0.isStorageLike) && $0.roles.contains(.read) }
-            guard valueCall else { continue }
+            guard valueCall, !assumeStoredClosureCall(site, occs, owner: owner) else { continue }
             countUnknown(site.display, in: owner)
             addIntrinsic(owner, "unknown", Witness(site: site, via: nil, leaf: site.display, unknown: true))
         }

@@ -11,6 +11,8 @@ struct Witness {
     var access = false
     /// The index USR of the callee, when the effect comes from an external symbol (an `assume:` entry may name it).
     var usr: String?
+    /// The `assume:` key that gave this effect, when one did.
+    var assumed: String?
 }
 
 /// Builds the call graph from collected facts, infers effects to a fixpoint and checks declarations.
@@ -42,6 +44,12 @@ final class Solver {
     var indexState = IndexState()
     var nameScopes: [String?: NameScope] = [:]
     var currentPackage: String?
+    /// `assume:` keys that answered a lookup (see AssumeSymbols.swift).
+    var usedAssumptions: Set<String> = []
+    /// Function id -> the `assume:` key that stands for it, and the bounds a node of the project must keep because
+    /// it implements a requirement an `assume:` entry bounds.
+    var assumedNodes: [Int: String] = [:]
+    var assumedBounds: [Int: [(label: String, set: Set<EffectName>)]] = [:]
 
     init(facts: ProgramFacts, config: Config, index: IndexData? = nil) {
         self.facts = facts
@@ -57,7 +65,7 @@ final class Solver {
     func run() -> Report {
         index()
         checkAnnotations()
-        if let ix = indexData { collectIndexed(ix) }
+        if let ix = indexData { collectIndexed(ix) } else { applyAssumptions(nil) }
         addBuilderEdges()
         for f in facts.funcs where f.hasBody && !isIndexed(f) {
             enter(f)
@@ -294,6 +302,7 @@ final class Solver {
         bounds += requirements(for: f).map { r in
             (label: "required by \(r.typeName ?? "?").\(r.name)", set: r.declared ?? [])
         }
+        bounds += assumedBounds[f.id] ?? []
         if isTextConversion(f) { bounds.append((TextConversions.assumptionName, [])) }
         var out: [(Violation, Diagnostic)] = []
         for (label, set) in bounds {
@@ -364,34 +373,6 @@ final class Solver {
             cur = g
         }
         return (false, f.qualifiedName, "unmodelled construct")
-    }
-
-    /// `via assumption` notes for the assumptions on an effect path: unchecked callees, and assume or catalog
-    /// entries that name the leaf.
-    func assumptionNotes(_ f: FuncInfo, _ e: EffectName) -> [Diagnostic.Note] {
-        var notes: [Diagnostic.Note] = []
-        var cur = f
-        var seen: Set<Int> = [f.id]
-        var leafLoc = f.loc
-        while let w = wit[cur.id]?[e] {
-            leafLoc = w.site.loc
-            guard let g = w.via else {
-                if let a = assumption(matching: w.leaf, usr: w.usr) {
-                    notes.append(assumptionNote(a.name, a.reason, at: leafLoc))
-                }
-                break
-            }
-            if let reason = g.unchecked {
-                notes.append(assumptionNote(g.qualifiedName, reason, at: w.site.loc))
-            }
-            if g.declared != nil || !seen.insert(g.id).inserted { break }
-            cur = g
-        }
-        return notes
-    }
-
-    private func assumptionNote(_ name: String, _ reason: String, at loc: SourceLoc) -> Diagnostic.Note {
-        .init(loc: loc, message: "via assumption '\(name)' (reason: \(reason))")
     }
 
     private func annotationText(_ set: Set<EffectName>) -> String {
