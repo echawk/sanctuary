@@ -276,7 +276,7 @@ final class Solver {
     }
 
     /// Protocol requirements bound concrete methods of conforming types.
-    private func requirements(for f: FuncInfo) -> [FuncInfo] {
+    func requirements(for f: FuncInfo) -> [FuncInfo] {
         guard f.kind == .function || f.kind == .initializer, let t = f.typeName,
             let protos = facts.conforms[t]
         else { return [] }
@@ -412,9 +412,9 @@ final class Solver {
         }
     }
 
-    /// One warning per declaration without an annotation of its own or an inherited one. The accessors
-    /// of one property or subscript are one declaration, so they share the warning.
-    private func missingAnnotations() -> [Diagnostic] {
+    /// The declarations `require_annotations` checks, one entry per declaration. The accessors of one
+    /// property or subscript are one declaration.
+    func declarationGroups() -> [[FuncInfo]] {
         guard !config.effectiveRequireAnnotations.isEmpty else { return [] }
         var declarations: [[FuncInfo]] = []
         var byOwner: [SourceLoc: Int] = [:]
@@ -430,7 +430,12 @@ final class Solver {
                 declarations.append([f])
             }
         }
-        return declarations.compactMap { missingAnnotation($0) }
+        return declarations
+    }
+
+    /// One warning per declaration without an annotation of its own or an inherited one.
+    private func missingAnnotations() -> [Diagnostic] {
+        declarationGroups().compactMap { missingAnnotation($0) }
     }
 
     private func missingAnnotation(_ nodes: [FuncInfo]) -> Diagnostic? {

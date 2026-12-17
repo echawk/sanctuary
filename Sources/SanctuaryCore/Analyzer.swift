@@ -159,6 +159,13 @@ public enum Analyzer {
     public static func analyze(
         _ inputs: [SourceInput], config: Config = Config(), index: IndexHandle? = nil
     ) -> Report {
+        analyzeWithSites(inputs, config: config, index: index).report
+    }
+
+    /// The report, and the declarations `sanctuary annotate` works on (see `AnnotationSite`).
+    public static func analyzeWithSites(
+        _ inputs: [SourceInput], config: Config = Config(), index: IndexHandle? = nil
+    ) -> (report: Report, sites: [AnnotationSite]) {
         var facts = ProgramFacts()
         var parseErrors: [Diagnostic] = []
         for chunk in stride(from: 0, to: inputs.count, by: parseChunk) {
@@ -178,9 +185,10 @@ public enum Analyzer {
                 if let pkg = input.package { for f in facts.funcs[first...] { f.package = pkg } }
             }
         }
-        var report = Solver(facts: facts, config: config, index: index?.data).run()
+        let solver = Solver(facts: facts, config: config, index: index?.data)
+        var report = solver.run()
         report.parseErrors = parseErrors
-        return report
+        return (report, solver.annotationSites())
     }
 
     private static func parseDiagnostics(_ tree: SourceFileSyntax, path: String) -> [Diagnostic] {

@@ -32,6 +32,7 @@ sanctuary check [--config .sanctuary.yml] [--json report.json] [--report]
                 [-Werror group] [-Wwarning group] [-warnings-as-errors] [-suppress-warnings]
                 [-strict-effects=minimal|targeted|complete] <paths...>
 sanctuary assumptions [--config f] [index options] [--all] <paths...>
+sanctuary annotate [check options] [--only glob]... [--write] <paths...>
 sanctuary print-diagnostic-groups
 sanctuary dump-index <store> <files...>
 ```
@@ -155,6 +156,50 @@ current violations; later runs with `--baseline sanctuary-baseline.json` fail on
 Entries are keyed by function signature and effect (no line numbers), with a count; a second
 violation of the same effect in a baselined function does not fail, a new effect does. Stale
 entries are reported ("fixed") and never fail. A missing baseline file is exit 2.
+
+## Annotating an existing codebase
+
+`sanctuary annotate` writes the inferred annotation on every declaration that `require_annotations` checks and
+that has none yet. It runs the same analysis as `check` (`--config`, `--index-store`, `--build`, `--dependencies`,
+`--scratch` and the rest work the same way). It prints a dry run; `--write` edits the files. `--only <glob>` restricts
+which files are edited (same glob syntax as `require_annotations`, repeatable); the analysis still covers every path.
+
+Only declarations that `require_annotations` checks are annotated, so the paths must be covered by that key. A
+declaration is skipped when it already has `@Pure` or `@Effects`, when an inherited annotation or `default_pure`
+covers it, when it is a protocol requirement, or when it is a local function or a closure. A property is annotated
+once, on its `var`, never on each accessor.
+
+What is inserted: `@Pure` when the inferred set is empty; otherwise `@Effects(...)` with every effect that another
+member implies dropped and the rest sorted by name (`{fs, io}` becomes `@Effects(.fs)`). The annotation goes on its
+own line directly above the first modifier or keyword: below the doc comment, below the existing attributes
+(`@discardableResult`, `@MainActor`, `@available`), at the declaration's indentation. `import Sanctuary` is added after
+the last import when the file lacks it. Edits go through SwiftSyntax, so the rest of the file is byte-for-byte unchanged.
+
+Output, in this order: one line per planned insertion, one line per unknown declaration, then the summary:
+
+```text
+Sources/App/A.swift:7: outer() -> @Pure
+Sources/App/B.swift:12: Store.total -> @Effects(.clock)
+unknown: Sources/App/C.swift:3 mystery() (first unknown callee: mystery(_:))
+annotate: 2 declarations (1 @Pure, 1 @Effects), 1 left unannotated (unknown), 2 files
+```
+
+Exit 0 unless the usage is wrong or a file cannot be read or written. A file that does not parse stops the run before
+anything is written.
+
+Unknown policy: a declaration whose inferred set contains `.unknown` is never annotated automatically, because the
+tool cannot say what it does. It is listed instead. Fix the callee (a catalog entry, an `assume:` entry, or an
+annotation on the callee), or write `@Effects(.unknown)` on the declaration by hand; only that accepts `.unknown`.
+
+Migration recipe, for a module that has no annotations yet:
+
+1. Add the paths to `require_annotations` in `.sanctuary.yml`.
+2. `sanctuary annotate --config .sanctuary.yml [index options] <paths>`: read the dry run.
+3. `sanctuary annotate --config .sanctuary.yml [index options] --write <paths>`.
+4. Review the diff. Every inserted annotation should match what the function does; a surprise is a finding.
+5. `sanctuary check --config .sanctuary.yml [index options] <paths>`: no `UndeclaredEffect` and no
+   `MissingEffectAnnotation` remain, except for the unknown list. Running `annotate --write` again changes nothing.
+6. Commit. From then on a new effect in an annotated function is a `check` error, and the annotation is the diff that shows it.
 
 ## Two modes
 

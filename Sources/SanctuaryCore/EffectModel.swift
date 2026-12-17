@@ -33,6 +33,12 @@ public struct EffectModel: Sendable {
         return out
     }
 
+    /// The effects of `set` with every effect that another member of `set` implies dropped, sorted by name:
+    /// `{fs, io}` is `[fs]`, because `fs` implies `io`.
+    public func minimal(_ set: Set<EffectName>) -> [EffectName] {
+        set.filter { e in !set.contains { x in x != e && up(x).contains(e) } }.sorted()
+    }
+
     /// Whether a declaration of `declared` permits performing `e`. `unknown` on the declared side permits
     /// everything; performing `unknown` needs `unknown` on the declared side (fail closed, decision 17).
     public func allows(_ declared: Set<EffectName>, _ e: EffectName) -> Bool {

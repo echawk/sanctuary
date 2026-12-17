@@ -61,6 +61,13 @@ enum IndexHarness {
 
     /// The report of `source` analysed with type facts. Throws when the snippet does not compile.
     static func analyze(_ source: String, config: Config = Config()) throws -> Report {
+        try analysis(source, config: config).report
+    }
+
+    /// The report and the annotation sites of `source`, analysed with type facts (`sanctuary annotate`).
+    static func analysis(_ source: String, config: Config = Config()) throws -> (
+        report: Report, sites: [AnnotationSite], file: String
+    ) {
         let dir = root.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { Cleanup.remove(dir) }
@@ -72,6 +79,8 @@ enum IndexHarness {
         ])
         let handle = try IndexHandle.load(
             storePath: store, files: [file.path], scratch: dir.appendingPathComponent("scratch").path)
-        return Analyzer.analyze([SourceInput(path: file.path, text: source)], config: config, index: handle)
+        let (report, sites) = Analyzer.analyzeWithSites(
+            [SourceInput(path: file.path, text: source)], config: config, index: handle)
+        return (report, sites, file.path)
     }
 }

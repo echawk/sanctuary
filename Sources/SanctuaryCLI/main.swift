@@ -11,6 +11,9 @@ let usage = """
                            [-strict-effects=minimal|targeted|complete]
                            <paths...>
       sanctuary assumptions [--config f] [index options] [--all] <paths...>
+      sanctuary annotate [check options] [--only glob]... [--write] <paths...>
+                          insert the inferred @Pure or @Effects(...) on every declaration require_annotations
+                          checks and that has none; dry run unless --write
                           list the unchecked functions, assume and catalog entries a run rests on
       --index-store dir   resolve calls with the type facts in a Swift index store
       --build package     run `swift build` on the package, then use the index store it wrote
@@ -46,6 +49,9 @@ struct Options {
     var updateBaseline = false
     var printReport = false
     var listAll = false
+    var write = false
+    /// `--only` globs: the files `annotate` edits (repeatable).
+    var only: [String] = []
     /// The level given by `-strict-effects=`; nil when the config file decides.
     var strictEffects: StrictEffects?
     /// Diagnostic flags as typed, e.g. `-Werror`, `UndeclaredEffect`, `-suppress-warnings`.
@@ -87,7 +93,7 @@ extension Options {
     static var switches: [String: WritableKeyPath<Options, Bool>] {
         [
             "--report": \.printReport, "--timings": \.timings, "--update-baseline": \.updateBaseline,
-            "--all": \.listAll,
+            "--all": \.listAll, "--write": \.write,
         ]
     }
 }
@@ -102,6 +108,12 @@ func parseOptions(_ args: [String]) -> Options {
         if let parsed = diagnosticFlag(args, at: i) {
             options.diagnosticFlags += parsed.flags
             i = parsed.next
+            continue
+        }
+        if a == "--only" {
+            guard i + 1 < args.count else { fail(usage) }
+            options.only.append(args[i + 1])
+            i += 2
             continue
         }
         if a.hasPrefix("-strict-effects=") {
@@ -235,7 +247,7 @@ func buildRoot(_ options: Options, store: String) throws -> String {
 }
 
 /// Runs the analysis, with type facts when an index store was given or built.
-func analyze(_ options: Options) throws -> Report {
+func analyze(_ options: Options) throws -> (report: Report, sites: [AnnotationSite], inputs: [SourceInput]) {
     let t0 = Date()
     var (config, inputs) = try loadInputs(options)
     if let d = options.dependencies { config.dependencies = d }
@@ -258,10 +270,11 @@ func analyze(_ options: Options) throws -> Report {
     }
     let t1 = Date()
     if options.timings { note("loaded index and \(inputs.count) files in \(seconds(since: t0)) s") }
-    var report = Analyzer.analyze(inputs, config: config, index: handle)
+    let (analysed, sites) = Analyzer.analyzeWithSites(inputs, config: config, index: handle)
+    var report = analysed
     if options.timings { note("analysed in \(seconds(since: t1)) s") }
     report.diagnostics = DiagnosticOptions.apply(severities, to: report.diagnostics)
-    return report
+    return (report, sites, inputs)
 }
 
 func printSummary(_ report: Report) {
@@ -323,7 +336,40 @@ func printAssumptions(_ report: Report, all: Bool) {
 func runAssumptions(_ args: [String]) -> Never {
     let options = parseOptions(args)
     do {
-        printAssumptions(try analyze(options), all: options.listAll)
+        printAssumptions(try analyze(options).report, all: options.listAll)
+        exit(0)
+    } catch let usageError as DiagnosticOptions.UsageError {
+        fail(usageError.description)
+    } catch {
+        fail("sanctuary: \(error)")
+    }
+}
+
+/// `sanctuary annotate`: the same analysis as `check`, then the planned insertions. Dry run unless `--write`.
+/// Never returns.
+func runAnnotate(_ args: [String]) -> Never {
+    let options = parseOptions(args)
+    do {
+        let analysis = try analyze(options)
+        for d in analysis.report.parseErrors { print(d.rendered) }
+        if !analysis.report.parseErrors.isEmpty {
+            fail("sanctuary: \(analysis.report.parseErrors.count) parse errors")
+        }
+        let plan = Annotator.plan(analysis.inputs, sites: analysis.sites, only: options.only)
+        if !plan.unplaced.isEmpty {
+            for loc in plan.unplaced {
+                FileHandle.standardError.write(
+                    Data("sanctuary: could not place an annotation at \(loc.file):\(loc.line)\n".utf8))
+            }
+            fail("sanctuary: nothing written")
+        }
+        for line in plan.outputLines { print(line) }
+        print(plan.summary)
+        if options.write {
+            for (path, text) in plan.rewritten.sorted(by: { $0.key < $1.key }) {
+                try text.write(toFile: path, atomically: true, encoding: .utf8)
+            }
+        }
         exit(0)
     } catch let usageError as DiagnosticOptions.UsageError {
         fail(usageError.description)
@@ -333,6 +379,7 @@ func runAssumptions(_ args: [String]) -> Never {
 }
 
 func runOtherSubcommand(_ args: [String]) {
+    if args.first == "annotate" { runAnnotate(Array(args.dropFirst())) }
     if args.first == "dump-index", args.count >= 3 { dumpIndex(args) }
     if args == ["print-diagnostic-groups"] {
         for line in DiagnosticGroup.listing() { print(line) }
@@ -347,8 +394,9 @@ func main() {
     guard args.first == "check" else { fail(usage) }
     args.removeFirst()
     let options = parseOptions(args)
+    if options.write || !options.only.isEmpty { fail(usage) }
     do {
-        let report = try analyze(options)
+        let report = try analyze(options).report
         for d in report.parseErrors { print(d.rendered) }
         if !report.parseErrors.isEmpty { fail("sanctuary: \(report.parseErrors.count) parse errors") }
         let failed = try printDiagnostics(report, options: options)

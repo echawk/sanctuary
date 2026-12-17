@@ -1,0 +1,304 @@
+import SwiftParser
+import SwiftSyntax
+
+/// One declaration that `require_annotations` checks, as the solver saw it: whether it already has an
+/// annotation (its own or an inherited one, or `default_pure`), and what it infers.
+public struct AnnotationSite: Sendable, Equatable {
+    /// The file the declaration is in, as the analysis names it.
+    public var file: String
+    /// The declaration's name token: the position of the property, subscript, `init`, `deinit` or `func` name.
+    public var key: SourceLoc
+    public var name: String
+    public var covered: Bool
+    /// The inferred effects with every implied one dropped (`EffectModel.minimal`), sorted by name.
+    public var effects: [EffectName]
+    /// The unknown callee the `.unknown` comes from, when the inferred set contains `.unknown`.
+    public var unknownCallee: String?
+
+    public init(
+        file: String, key: SourceLoc, name: String, covered: Bool, effects: [EffectName],
+        unknownCallee: String?
+    ) {
+        self.file = file
+        self.key = key
+        self.name = name
+        self.covered = covered
+        self.effects = effects
+        self.unknownCallee = unknownCallee
+    }
+}
+
+/// One annotation that `sanctuary annotate` inserts (or would insert in a dry run).
+public struct AnnotationEdit: Sendable, Equatable {
+    public var file: String
+    public var line: Int
+    public var name: String
+    /// `@Pure`, or `@Effects(.db, .log)`.
+    public var annotation: String
+}
+
+/// A declaration whose inferred set contains `.unknown`: it is listed, not annotated.
+public struct UnknownDeclaration: Sendable, Equatable {
+    public var file: String
+    public var line: Int
+    public var name: String
+    public var callee: String?
+}
+
+/// The result of `Annotator.plan`: what to insert, what is left alone, and the new text of each edited file.
+public struct AnnotatePlan: Sendable {
+    public var edits: [AnnotationEdit] = []
+    public var unknown: [UnknownDeclaration] = []
+    /// Declarations whose annotation could not be placed in the syntax tree. A non-empty list is an internal
+    /// error: nothing should be written.
+    public var unplaced: [SourceLoc] = []
+    /// The new text of every file that gets an edit. Files without edits are absent.
+    public var rewritten: [String: String] = [:]
+
+    /// One line per planned insertion, then one per unknown declaration.
+    public var outputLines: [String] {
+        edits.map { "\($0.file):\($0.line): \($0.name) -> \($0.annotation)" }
+            + unknown.map { u in
+                "unknown: \(u.file):\(u.line) \(u.name) (first unknown callee: \(u.callee ?? "?"))"
+            }
+    }
+
+    public var summary: String {
+        let pure = edits.filter { $0.annotation == "@Pure" }.count
+        let files = Set(edits.map(\.file)).count
+        return "annotate: \(edits.count) declarations (\(pure) @Pure, \(edits.count - pure) @Effects), "
+            + "\(unknown.count) left unannotated (unknown), \(files) files"
+    }
+}
+
+/// `sanctuary annotate`: plans and performs the insertion of the inferred annotation on every declaration that
+/// `require_annotations` checks and that has none. The analysis is `Analyzer.analyzeWithSites`, the same run as
+/// `check`; this file only decides what to write and writes it with trivia-preserving rewriting.
+public enum Annotator {
+    /// The plan for `sites` over `inputs`. `only` restricts the files that are edited (glob patterns, as in
+    /// `require_annotations`); an empty list edits every file. Dependency inputs are never edited.
+    public static func plan(_ inputs: [SourceInput], sites: [AnnotationSite], only: [String] = [])
+        -> AnnotatePlan
+    {
+        var plan = AnnotatePlan()
+        var pendingByFile: [String: [SourceLoc: AttributeSyntax]] = [:]
+        let editable = { (file: String) in only.isEmpty || only.contains { globMatches($0, file) } }
+        for s in sites where editable(s.file) && !s.covered {
+            if s.effects.contains("unknown") {
+                plan.unknown.append(
+                    UnknownDeclaration(file: s.file, line: s.key.line, name: s.name, callee: s.unknownCallee))
+                continue
+            }
+            let annotation =
+                s.effects.isEmpty
+                ? "@Pure" : "@Effects(" + s.effects.map { "." + $0 }.joined(separator: ", ") + ")"
+            guard let attribute = AnnotationRewriter.annotationAttribute(annotation) else {
+                plan.unplaced.append(s.key)
+                continue
+            }
+            plan.edits.append(
+                AnnotationEdit(file: s.file, line: s.key.line, name: s.name, annotation: annotation))
+            pendingByFile[s.file, default: [:]][s.key] = attribute
+        }
+        plan.edits.sort { ($0.file, $0.line) < ($1.file, $1.line) }
+        plan.unknown.sort { ($0.file, $0.line) < ($1.file, $1.line) }
+
+        for input in inputs where input.package == nil {
+            guard let pending = pendingByFile[input.path] else { continue }
+            let tree = Parser.parse(source: input.text)
+            let rewriter = AnnotationRewriter(path: input.path, tree: tree, pending: pending)
+            let edited = rewriter.rewrite(tree).as(SourceFileSyntax.self) ?? tree
+            plan.unplaced += rewriter.pending.keys.sorted { ($0.line, $0.column) < ($1.line, $1.column) }
+            let withImport = addSanctuaryImport(edited)
+            plan.rewritten[input.path] = withImport.description
+        }
+        // An edit that was not placed is not planned.
+        let unplaced = Set(plan.unplaced)
+        plan.edits.removeAll { edit in unplaced.contains { $0.file == edit.file && $0.line == edit.line } }
+        return plan
+    }
+
+    /// Adds `import Sanctuary` after the last import, once, when the file has an annotation and lacks it.
+    static func addSanctuaryImport(_ file: SourceFileSyntax) -> SourceFileSyntax {
+        var items = Array(file.statements)
+        let imports = items.indices.filter { items[$0].item.is(ImportDeclSyntax.self) }
+        let hasIt = imports.contains { i in
+            items[i].item.as(ImportDeclSyntax.self)?.path.map { $0.name.text } == ["Sanctuary"]
+        }
+        guard !hasIt else { return file }
+        // Parsed from text, so the node carries no trivia of its own. After an import the new line starts with a
+        // newline; with no import the new line ends with one, since nothing else ends it.
+        guard
+            let parsed = Parser.parse(source: "import Sanctuary").statements.first?.item.as(
+                ImportDeclSyntax.self)
+        else { return file }
+        var decl = parsed.with(
+            \.importKeyword,
+            parsed.importKeyword.with(\.leadingTrivia, imports.isEmpty ? Trivia() : .newlines(1)))
+        if imports.isEmpty, let component = decl.path.first {
+            decl = decl.with(
+                \.path,
+                ImportPathComponentListSyntax([
+                    component.with(\.name, component.name.with(\.trailingTrivia, .newlines(1)))
+                ]))
+        }
+        let item = CodeBlockItemSyntax(item: .decl(DeclSyntax(decl)))
+        items.insert(item, at: (imports.last.map { $0 + 1 }) ?? 0)
+        return file.with(\.statements, CodeBlockItemListSyntax(items))
+    }
+}
+
+/// Inserts the planned annotation above the first modifier (or keyword) of each target declaration. A declaration's
+/// attributes stay where they are, the annotation becomes the last attribute, and the doc comment stays above it.
+private final class AnnotationRewriter: SyntaxRewriter {
+    let path: String
+    let converter: SourceLocationConverter
+    /// Targets not yet placed. What remains after the rewrite could not be placed.
+    var pending: [SourceLoc: AttributeSyntax]
+
+    init(path: String, tree: SourceFileSyntax, pending: [SourceLoc: AttributeSyntax]) {
+        self.path = path
+        self.converter = SourceLocationConverter(fileName: path, tree: tree)
+        self.pending = pending
+    }
+
+    /// The same position `Collector.loc` reports for a node: where its text starts, after leading trivia.
+    private func key(_ token: TokenSyntax) -> SourceLoc {
+        let l = converter.location(for: token.positionAfterSkippingLeadingTrivia)
+        return SourceLoc(file: path, line: l.line, column: l.column)
+    }
+
+    private func take(_ token: TokenSyntax) -> AttributeSyntax? {
+        pending.removeValue(forKey: key(token))
+    }
+
+    override func visit(_ node: FunctionDeclSyntax) -> DeclSyntax {
+        let inner = super.visit(node)
+        guard let attribute = take(node.name), let decl = inner.as(FunctionDeclSyntax.self) else {
+            return inner
+        }
+        let placed = Self.place(
+            attribute, attributes: decl.attributes, modifiers: decl.modifiers, keyword: decl.funcKeyword)
+        return DeclSyntax(
+            decl.with(\.attributes, placed.attributes).with(\.modifiers, placed.modifiers)
+                .with(\.funcKeyword, placed.keyword))
+    }
+
+    override func visit(_ node: InitializerDeclSyntax) -> DeclSyntax {
+        let inner = super.visit(node)
+        guard let attribute = take(node.initKeyword), let decl = inner.as(InitializerDeclSyntax.self) else {
+            return inner
+        }
+        let placed = Self.place(
+            attribute, attributes: decl.attributes, modifiers: decl.modifiers, keyword: decl.initKeyword)
+        return DeclSyntax(
+            decl.with(\.attributes, placed.attributes).with(\.modifiers, placed.modifiers)
+                .with(\.initKeyword, placed.keyword))
+    }
+
+    override func visit(_ node: DeinitializerDeclSyntax) -> DeclSyntax {
+        let inner = super.visit(node)
+        guard let attribute = take(node.deinitKeyword), let decl = inner.as(DeinitializerDeclSyntax.self)
+        else {
+            return inner
+        }
+        let placed = Self.place(
+            attribute, attributes: decl.attributes, modifiers: decl.modifiers, keyword: decl.deinitKeyword)
+        return DeclSyntax(
+            decl.with(\.attributes, placed.attributes).with(\.modifiers, placed.modifiers)
+                .with(\.deinitKeyword, placed.keyword))
+    }
+
+    override func visit(_ node: SubscriptDeclSyntax) -> DeclSyntax {
+        let inner = super.visit(node)
+        guard let attribute = take(node.subscriptKeyword), let decl = inner.as(SubscriptDeclSyntax.self)
+        else {
+            return inner
+        }
+        let placed = Self.place(
+            attribute, attributes: decl.attributes, modifiers: decl.modifiers, keyword: decl.subscriptKeyword)
+        return DeclSyntax(
+            decl.with(\.attributes, placed.attributes).with(\.modifiers, placed.modifiers)
+                .with(\.subscriptKeyword, placed.keyword))
+    }
+
+    /// A property is one declaration: its annotation goes on the `var`, once, whatever its accessors are.
+    override func visit(_ node: VariableDeclSyntax) -> DeclSyntax {
+        let inner = super.visit(node)
+        guard let decl = inner.as(VariableDeclSyntax.self) else { return inner }
+        var target: AttributeSyntax?
+        for binding in node.bindings where target == nil {
+            if let id = binding.pattern.as(IdentifierPatternSyntax.self) { target = take(id.identifier) }
+        }
+        guard let attribute = target else { return inner }
+        let placed = Self.place(
+            attribute, attributes: decl.attributes, modifiers: decl.modifiers, keyword: decl.bindingSpecifier)
+        return DeclSyntax(
+            decl.with(\.attributes, placed.attributes).with(\.modifiers, placed.modifiers)
+                .with(\.bindingSpecifier, placed.keyword))
+    }
+
+    /// The attributes, modifiers and introducer keyword of a declaration once `text` is inserted above its first
+    /// modifier or keyword. The new attribute takes the leading trivia of that token (the doc comment and the
+    /// line break before it). The token then starts a new line at the declaration's indentation.
+    static func place(
+        _ attribute: AttributeSyntax, attributes: AttributeListSyntax, modifiers: DeclModifierListSyntax,
+        keyword: TokenSyntax
+    ) -> (attributes: AttributeListSyntax, modifiers: DeclModifierListSyntax, keyword: TokenSyntax) {
+        var mods = Array(modifiers)
+        var introducer = keyword
+        let anchorLead: Trivia
+        if let first = mods.first {
+            anchorLead = first.name.leadingTrivia
+            mods[0] = first.with(\.name, first.name.with(\.leadingTrivia, ownLine(anchorLead)))
+        } else {
+            anchorLead = keyword.leadingTrivia
+            introducer = keyword.with(\.leadingTrivia, ownLine(anchorLead))
+        }
+        var attrs = Array(attributes)
+        attrs.append(.attribute(attribute.with(\.leadingTrivia, anchorLead)))
+        return (AttributeListSyntax(attrs), DeclModifierListSyntax(mods), introducer)
+    }
+
+    /// A line break followed by the indentation that trails `lead`: where a declaration starts its own line.
+    static func ownLine(_ lead: Trivia) -> Trivia {
+        let indent = Array(
+            lead.reversed().prefix { piece in
+                if case .spaces = piece { return true }
+                if case .tabs = piece { return true }
+                return false
+            }.reversed())
+        return Trivia(pieces: [.newlines(1)] + indent)
+    }
+
+    /// The attribute `text` (`@Pure` or `@Effects(...)`), parsed from its spelling; nil when it does not parse.
+    static func annotationAttribute(_ text: String) -> AttributeSyntax? {
+        let parsed = Parser.parse(source: "\(text)\nfunc _sanctuary() {}\n")
+        guard let decl = parsed.statements.first?.item.as(FunctionDeclSyntax.self),
+            case .attribute(let attr)? = decl.attributes.first
+        else { return nil }
+        return attr
+    }
+}
+
+extension Solver {
+    /// The declaration as the user names it: a property by its name, not by one accessor.
+    fileprivate func siteName(_ f: FuncInfo) -> String {
+        guard f.kind.isAccessor else { return f.qualifiedName }
+        return f.typeName.map { "\($0).\(f.name)" } ?? f.name
+    }
+
+    /// What `sanctuary annotate` needs for each declaration `require_annotations` checks. Valid after `run()`.
+    func annotationSites() -> [AnnotationSite] {
+        declarationGroups().compactMap { nodes -> AnnotationSite? in
+            guard let first = nodes.first else { return nil }
+            let inferred = Set(nodes.flatMap { eff[$0.id] ?? [] })
+            let unknownNode = nodes.first { (eff[$0.id] ?? []).contains("unknown") }
+            return AnnotationSite(
+                file: first.loc.file, key: first.ownerLoc ?? first.loc, name: siteName(first),
+                covered: nodes.contains { $0.declared != nil || !requirements(for: $0).isEmpty },
+                effects: model.minimal(inferred),
+                unknownCallee: unknownNode.map { unknownOrigin($0, "unknown").leaf })
+        }
+    }
+}
