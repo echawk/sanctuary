@@ -123,6 +123,7 @@ For every function annotated `@Pure` or `@Effects`, every effect reachable throu
 - **`assume` entries**: `assume:` in `.sanctuary.yml`, for a symbol the user vouches for, including C and FFI
   symbols. `symbol` is a qualified name (`CGMP.__gmpz_add`), a USR, or a qualified name ending in `*`
   (`CGMP.__gmpz_*`). `effects` and `reason` are required. They apply like catalog entries, with the same precedence.
+- **convention: text conversions are pure**: the requirements below are treated as annotated `@Pure` (see "Text conversions"). `pure_text_conversions: false` turns it off.
 - **documented model limits**: the "Known limits" below.
 
 ```yaml
@@ -253,6 +254,7 @@ catalog:                       # extra known APIs; every entry needs a reason
 ignore: ["**/Generated/**"]    # files that are skipped
 default_pure: ["Sources/Domain/**"]   # every function there is checked as @Pure
 dependencies: none           # none | all | [package names]: infer effects from dependency sources (index mode)
+pure_text_conversions: true  # the text-conversion convention; false restores the fan-out (see "Text conversions")
 ```
 
 Entries without a reason are rejected. The project's entries come first, then the built-in ones;
@@ -323,6 +325,22 @@ unsound. A call on a concrete type (`Idle().work()`) is not a call through the p
 implementation only and is not warned. Syntactic mode cannot tell a concrete receiver from a protocol-typed
 one (`x.work()` matches by name), so there only a type-qualified call (`Idle.make()`) is concrete.
 Property and subscript requirements are not nodes of the call graph and are not covered by this rule.
+
+### Text conversions
+
+By convention, text conversions are pure. The requirements `CustomStringConvertible.description`,
+`CustomDebugStringConvertible.debugDescription`, `LosslessStringConvertible.description`, `LocalizedError.errorDescription`,
+`.failureReason`, `.recoverySuggestion`, `.helpAnchor` and `Error.localizedDescription` are treated as annotated `@Pure`. The
+entry points that reach them are string interpolation, `String(describing:)`, `String(reflecting:)`, `print`, `debugPrint` and
+`dump`. A dispatch through them takes that bound and does not fan out to the conformers, so `@Pure` code that formats an
+`any Error` or a generic value is clean.
+
+The bound is checked where it is written: a conformance in analysed project source is checked against it, as an annotated
+requirement is. A `description` that calls `Date()` gets `UndeclaredEffect` `.clock` at the conformance, with the note
+`text conversions are pure by convention`; a `@Pure` caller that interpolates it is not blamed separately. Conformances in
+dependencies are trusted. The convention is the assumption `convention: text conversions are pure` (`sanctuary assumptions`
+and the JSON trust report list it, with the requirement list). `pure_text_conversions: false` turns it off: the conformers
+are fanned out again, and the conformances are not checked against the bound.
 
 ## Tests and the mutation suite
 

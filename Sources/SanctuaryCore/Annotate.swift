@@ -142,9 +142,40 @@ public enum Annotator {
                     component.with(\.name, component.name.with(\.trailingTrivia, .newlines(1)))
                 ]))
         }
+        // Sorted plain imports (swift-format's OrderedImports): the new line goes at its sorted position. It takes
+        // the leading trivia of the import it precedes, which then starts with the newline that ends the new line.
+        if let next = sortedInsertionIndex(items, imports),
+            let nextDecl = items[next].item.as(ImportDeclSyntax.self)
+        {
+            decl = decl.with(
+                \.importKeyword,
+                decl.importKeyword.with(\.leadingTrivia, nextDecl.importKeyword.leadingTrivia))
+            let shifted = nextDecl.with(
+                \.importKeyword, nextDecl.importKeyword.with(\.leadingTrivia, .newlines(1)))
+            items[next] = CodeBlockItemSyntax(item: .decl(DeclSyntax(shifted)))
+            items.insert(CodeBlockItemSyntax(item: .decl(DeclSyntax(decl))), at: next)
+            return file.with(\.statements, CodeBlockItemListSyntax(items))
+        }
         let item = CodeBlockItemSyntax(item: .decl(DeclSyntax(decl)))
         items.insert(item, at: (imports.last.map { $0 + 1 }) ?? 0)
         return file.with(\.statements, CodeBlockItemListSyntax(items))
+    }
+
+    /// The index of the first import that sorts after `import Sanctuary`, when every import of the file is a plain
+    /// `import X` and the imports are already sorted by their UTF-8 bytes. Nil otherwise: the caller keeps the
+    /// insertion after the last import.
+    static func sortedInsertionIndex(_ items: [CodeBlockItemSyntax], _ imports: [Int]) -> Int? {
+        let decls = imports.compactMap { items[$0].item.as(ImportDeclSyntax.self) }
+        guard decls.count == imports.count,
+            decls.allSatisfy({
+                $0.attributes.isEmpty && $0.modifiers.isEmpty && $0.importKindSpecifier == nil
+            })
+        else { return nil }
+        let names = decls.map { $0.path.map { $0.name.text }.joined(separator: ".") }
+        func precedes(_ a: String, _ b: String) -> Bool { a.utf8.lexicographicallyPrecedes(b.utf8) }
+        guard zip(names, names.dropFirst()).allSatisfy({ $0 == $1 || precedes($0, $1) }) else { return nil }
+        guard let i = names.firstIndex(where: { precedes("Sanctuary", $0) }) else { return nil }
+        return imports[i]
     }
 }
 

@@ -34,7 +34,7 @@ struct Rank: Comparable, Hashable, Codable, CustomStringConvertible {
         try c.encode(n)
     }
 
-    var description: String {  // mutate: interpolatesRank, describesRank
+    var description: String {  // mutate: Rank.description
         "rank"
     }
 }

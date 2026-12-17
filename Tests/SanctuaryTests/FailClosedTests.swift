@@ -261,7 +261,8 @@ private func runCLI(_ args: [String], in dir: URL) throws -> CLIRun {
         #expect(plain.status == 0)
         #expect(plain.out.contains("unchecked 'stamp()' effects=[] reason: clock only for logs"))
         #expect(plain.out.contains("assume 'CGMP.__gmpz_*' effects=[] reason: GMP values"))
-        #expect(plain.out.hasSuffix("sanctuary: 2 assumptions\n"))
+        #expect(plain.out.contains("convention: text conversions are pure"))
+        #expect(plain.out.hasSuffix("sanctuary: 3 assumptions\n"))
         #expect(!plain.out.contains("builtin"))
 
         let all = try runCLI(["assumptions", "--all", "--config", "cfg.yml", "Sources"], in: dir)

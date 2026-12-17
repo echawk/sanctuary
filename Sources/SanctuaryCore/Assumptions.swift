@@ -36,6 +36,12 @@ extension Solver {
                     kind: "catalog", symbolOrFunction: e.symbol, effects: e.effects.sorted(),
                     reason: e.reason ?? "", locOrConfig: "config"))
         }
+        if config.pureTextConversions {
+            out.append(
+                TrustAssumption(
+                    kind: "convention", symbolOrFunction: TextConversions.assumptionName, effects: [],
+                    reason: TextConversions.reason, locOrConfig: "config"))
+        }
         return out
     }
 

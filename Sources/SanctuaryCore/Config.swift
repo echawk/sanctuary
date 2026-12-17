@@ -21,6 +21,7 @@ import Yams
 ///     wwarning: [MissingEffectAnnotation]         # keep these groups' warnings as warnings
 ///     strict_effects: targeted      # minimal | targeted | complete; the CLI flag wins
 ///     dependencies: none            # none | all | [package names]: infer effects from dependency sources
+///     pure_text_conversions: true   # false: text conversions (description, interpolation) fail closed again
 ///
 /// `include` is not implemented yet (decision 18 of `docs/design.md`).
 public struct Config: Sendable, Codable {
@@ -62,9 +63,12 @@ public struct Config: Sendable, Codable {
     public var strictEffects: StrictEffects
     /// Which dependency packages are analysed from source (index mode only).
     public var dependencies: DependencySelection
+    /// The convention that text conversions are pure (`TextConversions.swift`). `false` restores fail-closed.
+    public var pureTextConversions: Bool
 
     enum CodingKeys: String, CodingKey {
         case effects, catalog, assume, ignore, werror, wwarning, dependencies
+        case pureTextConversions = "pure_text_conversions"
         case defaultPure = "default_pure"
         case requireAnnotations = "require_annotations"
         case strictEffects = "strict_effects"
@@ -74,8 +78,9 @@ public struct Config: Sendable, Codable {
         effects: [UserEffect] = [], catalog: [CatalogEntry] = [], assume: [AssumeEntry] = [],
         ignore: [String] = [], defaultPure: [String] = [], requireAnnotations: [String] = [],
         werror: [String] = [], wwarning: [String] = [], strictEffects: StrictEffects = .targeted,
-        dependencies: DependencySelection = .none
+        dependencies: DependencySelection = .none, pureTextConversions: Bool = true
     ) {
+        self.pureTextConversions = pureTextConversions
         self.dependencies = dependencies
         self.effects = effects
         self.catalog = catalog
@@ -100,6 +105,7 @@ public struct Config: Sendable, Codable {
         wwarning = try c.decodeIfPresent([String].self, forKey: .wwarning) ?? []
         strictEffects = try c.decodeIfPresent(StrictEffects.self, forKey: .strictEffects) ?? .targeted
         dependencies = try c.decodeIfPresent(DependencySelection.self, forKey: .dependencies) ?? .none
+        pureTextConversions = try c.decodeIfPresent(Bool.self, forKey: .pureTextConversions) ?? true
     }
 
     public struct ConfigError: Error, CustomStringConvertible {

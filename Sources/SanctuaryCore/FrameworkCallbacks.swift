@@ -79,6 +79,8 @@ extension Solver {
     /// (`docs/design.md`). The cost: a project call that makes the library call a dependency type's
     /// implementation is not seen.
     func callbackTargets(_ kind: CallbackKind, from f: FuncInfo) -> [FuncInfo] {
+        // Text conversions are pure by convention: a dispatch through their requirements takes the bound.
+        if kind == .description, config.pureTextConversions { return [] }
         if let cached = callbackCache[kind]?[f.package] { return cached }
         let nodes: [FuncInfo]
         switch kind {

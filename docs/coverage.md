@@ -44,6 +44,7 @@ Fixture names are `Coverage<Name>.swift` unless stated. Mutation: `corpus` is `C
 | `sorted()`, `sorted(by:)`, `min`, `max`, `sort` | — | 73 | covered | CbOrdering |
 | `CustomStringConvertible`, `description` | — | 38 | covered (callback from interpolation and `String(describing:)`) | CbDescription, corpus |
 | string interpolation | — | 2996 | covered (the description union) | CbDescription |
+| text conversions on existentials and generics (`any Error`, `String(describing:)`, `localizedDescription`) | — | 38 | covered-convention (pure by convention, `pure_text_conversions`; each conformance is checked against `@Pure`, see "Text conversions" in the README) | TextConversions |
 | multiline strings, `#"..."#` strings | — | 2774 | covered (pure) | Literals |
 | `Regex` literals and builders | — | 241 | covered (pure) | Literals |
 | `for in` over a source `Sequence` | — | 1161 (6 over a source type) | covered (`makeIterator`, `next`) | CbSequence, corpus |

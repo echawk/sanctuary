@@ -291,9 +291,10 @@ final class Solver {
         if f.unchecked != nil || f.isDependency { return [] }
         var bounds: [(label: String, set: Set<EffectName>)] = []
         if let d = f.declared { bounds.append((f.pureByConfig ? "pure by config" : "declared", d)) }
-        for r in requirements(for: f) {
-            bounds.append(("required by \(r.typeName ?? "?").\(r.name)", r.declared ?? []))
+        bounds += requirements(for: f).map { r in
+            (label: "required by \(r.typeName ?? "?").\(r.name)", set: r.declared ?? [])
         }
+        if isTextConversion(f) { bounds.append((TextConversions.assumptionName, [])) }
         var out: [(Violation, Diagnostic)] = []
         for (label, set) in bounds {
             for e in inferred where !model.allows(set, e) {
@@ -344,7 +345,7 @@ final class Solver {
             let what = "call to '\(callee)' performs effect '.\(e)'"
             msg = "\(what), but '\(f.qualifiedName)' is declared \(declared)"
         }
-        notes += assumptionNotes(f, e)
+        notes += TextConversions.notes(for: label, at: f.loc) + assumptionNotes(f, e)
         let v = Violation(effect: e, loc: w.site.loc, chain: ch, message: msg)
         return (v, Diagnostic(loc: w.site.loc, severity: .error, message: msg, group: group, notes: notes))
     }

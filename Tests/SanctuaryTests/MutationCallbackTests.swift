@@ -6,7 +6,9 @@ import Testing
 
 /// Mutation check for code that runs without a visible call: framework callbacks, property wrapper accessors,
 /// builders, `callAsFunction`. A declaration marked `// mutate: a, b` in `Fixtures/CoverageCorpus.swift` gets
-/// an effect inserted at every position of its body, and every named driver must report that effect.
+/// an effect inserted at every position of its body, and every named driver must report that effect. A driver is a
+/// function name, or `Type.description`: the text-conversion convention makes a conformance the place its effect is
+/// reported (`TextConversions.swift`), so the conformer is named, not the interpolating code.
 /// Annotated functions of the same file are mutated in their own bodies by `MutationTests`.
 private let corpusURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     .appendingPathComponent("Fixtures/CoverageCorpus.swift")
@@ -68,7 +70,7 @@ private func judge(_ job: CallbackJob, _ report: Report, base: Int) -> [String] 
         return violationCount(report) == base ? [] : ["\(job.label): pure code added violations"]
     }
     return job.drivers.compactMap { d in
-        let f = report.functions.first { $0.name.hasPrefix(d + "(") }
+        let f = report.functions.first { $0.name.hasPrefix(d + "(") || $0.name.hasPrefix(d + " ") }
         let got = Set(f?.violations.map(\.effect) ?? [])
         return got.contains(e) ? nil : "\(job.label): \(d) missed .\(e), got \(got.sorted())"
     }
