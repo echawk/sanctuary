@@ -56,6 +56,16 @@ enum Syntactic {
         "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "&+=", "&-=", "&*=", "??=",
     ]
 
+    /// The dotted path as written, without generic arguments: `Foo<T>.Storage` is `Foo.Storage`.
+    static func typePath(_ t: some SyntaxProtocol) -> String {
+        var depth = 0
+        var out = ""
+        for ch in t.trimmedDescription where !ch.isWhitespace {
+            if ch == "<" { depth += 1 } else if ch == ">" { depth -= 1 } else if depth == 0 { out.append(ch) }
+        }
+        return out
+    }
+
     static func simpleName(_ t: some SyntaxProtocol) -> String {
         var s = t.trimmedDescription
         if let i = s.firstIndex(of: "<") { s = String(s[..<i]) }

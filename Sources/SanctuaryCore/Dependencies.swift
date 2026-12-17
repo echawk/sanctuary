@@ -121,6 +121,13 @@ public enum DependencySources {
         return all.filter { selection.includes($0.name) }
     }
 
+    /// `<package>/Sources/<Target>` for a file inside a SwiftPM target directory.
+    static func targetRoot(_ file: String) -> String? {
+        let parts = file.split(separator: "/", omittingEmptySubsequences: false)
+        guard let i = parts.lastIndex(of: "Sources"), i + 2 < parts.count else { return nil }
+        return parts[...(i + 1)].joined(separator: "/")
+    }
+
     /// The `.swift` files of `package`, in a stable order. Tests, examples and the like are not excluded here:
     /// only files the index store knows are analysed (`IndexHandle.indexed`).
     public static func candidateFiles(_ package: DependencyPackage) -> [String] {
@@ -153,7 +160,10 @@ extension DependencySources {
         let indexed = handle.filesWithOccurrences
         var inputs: [SourceInput] = []
         for (p, files) in candidates {
-            for f in files where indexed.contains(f) {
+            // A file of a compiled target that the build skipped (another platform) is read by name: the project
+            // may be built for that platform, and a call from a branch read by name into it must find the callee.
+            let compiledTargets = Set(indexed.filter { $0.hasPrefix(p.directory) }.compactMap(targetRoot))
+            for f in files where indexed.contains(f) || targetRoot(f).map(compiledTargets.contains) == true {
                 guard let text = try? String(contentsOfFile: f, encoding: .utf8) else { continue }
                 inputs.append(SourceInput(path: f, text: text, package: p.name))
             }

@@ -9,6 +9,8 @@ final class Collector: SyntaxVisitor {
     var facts: ProgramFacts
     var nextID: Int
     var typeStack: [String] = []
+    /// Parallel to `typeStack`: the nested path of each type, from the outermost declaration.
+    var pathStack: [String] = []
     var funcStack: [FuncInfo] = []
     var protocolStack: [Bool] = []
     /// Per property or subscript declaration: its accessor owner, and whether a node was pushed for it.
@@ -42,19 +44,23 @@ final class Collector: SyntaxVisitor {
     // MARK: types
 
     private func enter(
-        name: String, inheritance: InheritanceClauseSyntax?, isProtocol: Bool = false, declares: Bool = true
+        name: String, inheritance: InheritanceClauseSyntax?, isProtocol: Bool = false, declares: Bool = true,
+        writtenPath: String? = nil
     ) {
+        let typePath = writtenPath ?? (pathStack.last.map { $0 + "." + name } ?? name)
         typeStack.append(name)
+        pathStack.append(typePath)
         protocolStack.append(isProtocol)
         if declares { funcStack.last?.localTypes.insert(name) }
         if declares { facts.typeNames.insert(name) }
         for t in inheritance?.inheritedTypes ?? [] {
-            facts.conforms[name, default: []].insert(Syntactic.simpleName(t.type))
+            facts.conforms[typePath, default: []].insert(Syntactic.simpleName(t.type))
         }
     }
 
     private func leave() {
         typeStack.removeLast()
+        pathStack.removeLast()
         protocolStack.removeLast()
     }
 
@@ -95,7 +101,9 @@ final class Collector: SyntaxVisitor {
     }
     override func visitPost(_ n: ProtocolDeclSyntax) { leave() }
     override func visit(_ n: ExtensionDeclSyntax) -> SyntaxVisitorContinueKind {
-        enter(name: Syntactic.simpleName(n.extendedType), inheritance: n.inheritanceClause, declares: false)
+        enter(
+            name: Syntactic.simpleName(n.extendedType), inheritance: n.inheritanceClause, declares: false,
+            writtenPath: pathStack.isEmpty ? Syntactic.typePath(n.extendedType) : nil)
         return .visitChildren
     }
     override func visitPost(_ n: ExtensionDeclSyntax) { leave() }

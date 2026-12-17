@@ -83,11 +83,19 @@ extension Solver {
             return ([], known || (site.kind == .member && props[site.name] != nil))
         }
         if isTypeCall || site.name == "init" {
-            let tname = isTypeCall ? site.name : (site.qualifier ?? "")
+            // `self.init(...)` and `Self.init(...)` delegate to an initialiser of the enclosing type.
+            var tname = isTypeCall ? site.name : (site.qualifier ?? "")
+            if !isTypeCall, tname == "self" || tname == "Self", let own = f.typeName { tname = own }
             let inits = (byName["init"] ?? []).filter { $0.typeName == tname && $0.accepts(labels) }
             // Memberwise initialisation runs the stored-property initialisers and nothing else.
             let targets = inits.isEmpty ? (implicit[tname] ?? []) : inits
             return (targets, facts.typeNames.contains(tname))
+        }
+        // `Outer.Inner(...)` constructs a nested type: a member call named like a source type runs its initialiser.
+        if site.kind == .member, site.name.first?.isUppercase == true, facts.typeNames.contains(site.name) {
+            let inits = (byName["init"] ?? []).filter { $0.typeName == site.name && $0.accepts(labels) }
+            let built = inits.isEmpty ? (implicit[site.name] ?? []) : inits
+            return (built + methodCandidates(site, labels: labels, in: f), true)
         }
         let cands = methodCandidates(site, labels: labels, in: f)
         return (cands, !cands.isEmpty || facts.enumCases.contains(site.name))
@@ -109,7 +117,8 @@ extension Solver {
         if let req = cands.first(where: { $0.kind == .requirement && $0.declared != nil }) {
             let proto = req.typeName ?? ""
             cands = cands.filter {
-                $0.kind == .requirement || !(facts.conforms[$0.typeName ?? ""]?.contains(proto) ?? false)
+                $0.kind == .requirement
+                    || !($0.typePath.map { directConformances(of: $0).contains(proto) } ?? false)
             }
         }
         return cands

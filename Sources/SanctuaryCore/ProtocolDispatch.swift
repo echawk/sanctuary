@@ -52,12 +52,45 @@ extension Solver {
         guard let owner = f.typeName, let proto = requirement.typeName, f.labels == requirement.labels else {
             return false
         }
-        return owner == proto || conforms(owner, to: proto, seen: [])
+        return owner == proto || conforms(f, to: proto)
     }
 
-    func conforms(_ type: String, to proto: String, seen: Set<String>) -> Bool {
-        guard let direct = facts.conforms[type], !seen.contains(type) else { return false }
-        return direct.contains(proto) || direct.contains { conforms($0, to: proto, seen: seen.union([type])) }
+    /// Whether the type declared at `typePath` (`Parent.Storage`) conforms to, or inherits from, `proto`.
+    /// Keyed by the nested path, so two `Storage` types in different parents are two types.
+    func conforms(path: String, to proto: String, seen: Set<String> = []) -> Bool {
+        guard !seen.contains(path) else { return false }
+        let direct = directConformances(of: path)
+        return direct.contains(proto)
+            || direct.contains { conforms(path: $0, to: proto, seen: seen.union([path])) }
+    }
+
+    /// Whether `f`'s owning type conforms to `proto`.
+    func conforms(_ f: FuncInfo, to proto: String) -> Bool {
+        guard let p = f.typePath else { return false }
+        return conforms(path: p, to: proto)
+    }
+
+    /// The names a type path inherits directly. A key matches when it is the path itself, or when one of the
+    /// two spells more qualifiers than the other (`extension Module.Parent.Storage` against the declaration
+    /// `Parent.Storage`): a declaration-key is always complete, an extension may be written shorter or longer,
+    /// and a missed conformance would be unsound, so the match errs towards joining.
+    func directConformances(of path: String) -> Set<String> {
+        if let hit = conformanceCache[path] { return hit }
+        if conformKeysByLast == nil {
+            var idx: [Substring: [String]] = [:]
+            for k in facts.conforms.keys {
+                idx[k.split(separator: ".").last ?? Substring(k), default: []].append(k)
+            }
+            conformKeysByLast = idx
+        }
+        var out: Set<String> = []
+        let last = path.split(separator: ".").last ?? Substring(path)
+        for k in conformKeysByLast?[last] ?? []
+        where k == path || k.hasSuffix("." + path) || path.hasSuffix("." + k) {
+            out.formUnion(facts.conforms[k] ?? [])
+        }
+        conformanceCache[path] = out
+        return out
     }
 
     private func warnOnce(_ d: Diagnostic) {
@@ -96,7 +129,7 @@ extension Solver {
         return facts.funcs.filter {
             $0.package == f.package && $0.kind == .function && $0.name == "next" && $0.params.isEmpty
                 && $0.hasBody
-                && $0.typeName.map { conforms($0, to: "AsyncIteratorProtocol", seen: []) } == true
+                && conforms($0, to: "AsyncIteratorProtocol")
         }
     }
 }

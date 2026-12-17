@@ -75,6 +75,8 @@ final class FuncInfo {
     let id: Int
     var name: String
     var typeName: String?
+    /// The nested path of the owning type (`Parent.Storage`): conformances are keyed by it, not by the simple name.
+    var typePath: String?
     var kind: FuncKind
     var params: [ParamInfo]
     var loc: SourceLoc
@@ -176,6 +178,7 @@ struct ProgramFacts {
     /// Names that a generic parameter, an associated type or a typealias declares: a metatype argument spelled
     /// with one of them (`decode(Item.self)`) may be any type, whatever a struct of that name does.
     var typeParameterNames: Set<String> = []
+    /// Inherited type names per type path (`Parent.Storage`). An extension is keyed by the path as written.
     var conforms: [String: Set<String>] = [:]
     var userEffects: [EffectName: [EffectName]] = [:]
     var globalVars: Set<String> = []

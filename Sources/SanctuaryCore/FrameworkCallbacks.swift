@@ -116,7 +116,7 @@ extension Solver {
     /// A free function (an operator written outside the type) may implement any conformance.
     private func conformsFor(_ f: FuncInfo, _ kind: CallbackKind) -> Bool {
         guard let t = f.typeName else { return true }
-        return kind.protocols.contains { t == $0 || conforms(t, to: $0, seen: []) }
+        return kind.protocols.contains { t == $0 || conforms(f, to: $0) }
     }
 
     /// Callbacks triggered by a call or reference named `name`.

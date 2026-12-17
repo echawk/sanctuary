@@ -9,6 +9,7 @@ extension Collector {
         let f = FuncInfo(
             id: nextID, name: spec.name, typeName: typeStack.last, kind: isReq ? .requirement : spec.kind,
             params: spec.params, loc: spec.loc, hasBody: spec.hasBody)
+        f.typePath = pathStack.last
         nextID += 1
         f.isStatic = spec.isStatic
         f.locals.formUnion(spec.paramNames)

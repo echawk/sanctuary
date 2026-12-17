@@ -30,3 +30,7 @@ import Foundation
 @Pure func pureTotalArea() -> Int { totalArea(Square()) }
 
 func unannotatedCallsClock() -> Date { readsClock() }
+
+@Pure func pureUsesPlatformValue() -> Int { platformValue() }
+
+@Pure func pureUsesPlatformClocked() -> Int { platformClocked() }

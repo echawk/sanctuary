@@ -246,6 +246,9 @@ extension Solver {
             if indexData?.overriders[o.usr] != nil { s.targets = [] }
         } else if let hit = Catalog.lookup(qualified: qn, extra: extra, usr: o.usr, hit: noteAssumption) {
             s.effects += hit
+        } else if o.kind == .staticProperty, o.usr.hasPrefix("c:@"), !o.usr.hasPrefix("c:@F@") {
+            // A C string constant the importer exposes as a static property of a Swift type
+            // (`FileAttributeKey.modificationDate` is `NSFileModificationDate`): a constant, reading it runs no code.
         } else if s.targets.isEmpty, s.effects.isEmpty {
             s.effects.append("unknown")
             s.callee.unknown = true
@@ -302,6 +305,18 @@ extension Solver {
         return out
     }
 
+    /// Whether the index recorded a callee for `site`. `type(of:)` is a compiler builtin: the index has no symbol for
+    /// it, and it runs no code.
+    private func hasResolvedCallee(_ site: CallSite, _ occs: [IndexOcc]) -> Bool {
+        let builtin =
+            occs.isEmpty && site.name == "type" && site.labels == ["of"]
+            && (site.qualifier == nil || site.qualifier == "Swift")
+        return builtin
+            || occs.contains {
+                ($0.isCallable && $0.roles.contains(.call)) || $0.kind == .enumConstant || $0.isTypeLike
+            }
+    }
+
     /// `f()` where `f` is a stored closure, parameter or local function value: no callee is known.
     private func collectFunctionValueCalls(_ f: FuncInfo, _ ix: IndexData) {
         // The index has no symbols for local functions: their bodies are attributed to the enclosing
@@ -326,10 +341,7 @@ extension Solver {
             let occs = (ix.occurrences[LocKey(at)] ?? []) + (ix.occurrences[LocKey(paren)] ?? [])
             // A member of a type declared inside a function has no symbol: its body is already counted here.
             if site.kind == .member, occs.isEmpty, local.contains(site.name) { continue }
-            let resolved = occs.contains {
-                ($0.isCallable && $0.roles.contains(.call)) || $0.kind == .enumConstant || $0.isTypeLike
-            }
-            if resolved { continue }
+            if hasResolvedCallee(site, occs) { continue }
             // No callee was recorded (the index omits calls of closure parameters), or the callee is a
             // variable: a function value whose body is not known.
             let valueCall =

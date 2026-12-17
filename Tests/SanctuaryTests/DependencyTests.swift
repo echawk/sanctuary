@@ -39,6 +39,14 @@ import Testing
         #expect(chain.contains { $0.hasPrefix("viaMiddle") } && chain.contains { $0.hasPrefix("readsClock") })
     }
 
+    @Test func aCalleeInAFileTheBuildSkippedIsFoundByName() throws {
+        let r = try report()
+        #expect(violated(r, "pureUsesPlatformValue") == [])
+        #expect(
+            violated(r, "pureUsesPlatformClocked") == ["clock"],
+            "mutation: the other-platform callee reads the clock")
+    }
+
     @Test func withoutDependenciesTheCalleeIsUnknown() throws {
         let r = try report(.none)
         #expect(inferred(r, "pureReadsClock") == ["unknown"])

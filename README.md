@@ -378,6 +378,11 @@ protocol can be conformed to from modules the analysis cannot see, so the closed
 unsound. A call on a concrete type (`Idle().work()`) is not a call through the protocol: it reaches that
 implementation only and is not warned. Syntactic mode cannot tell a concrete receiver from a protocol-typed
 one (`x.work()` matches by name), so there only a type-qualified call (`Idle.make()`) is concrete.
+
+A conformance belongs to the type at its nested path (`Parent.Iterator`): two nested types with the same simple name
+in different parents are two types, so a conformance of one does not make the other a callback target. An
+extension is matched by the path as written, and a path that is a suffix of the other (a module prefix, or a
+shorter spelling) is joined, which errs towards more targets.
 Property and subscript requirements are not nodes of the call graph and are not covered by this rule.
 
 ### Text conversions
@@ -471,7 +476,9 @@ See [`docs/index-store.md`](docs/index-store.md) for the details, the cost and t
 - `docs/coverage.md` lists every Swift construct a real-world codebase uses with its status (`covered`, `covered-io`, `gap`).
 - Dependencies: code the build did not compile (another platform, an inactive `#if` branch) is read by name inside
   its own package; a callback from a project call into a dependency type's implementation is not seen (see
-  "Dependencies"). Scalar comparisons, metatype `==` and `Int.max` trigger no callback union.
+  "Dependencies"). Scalar comparisons, metatype `==` and `Int.max` trigger no callback union. A file of a compiled target that the
+  build skipped whole is read by name too. Conformances are keyed by the nested type path; a typealias spelled in an
+  extension is not resolved, and an extension spelled with a different path than the declaration is joined by suffix.
 - Index mode: closed-world dispatch (only implementations in the analysed files are known; a
   conformance in another module is not); members the compiler synthesises for a source type
   (`rawValue`, `allCases`, memberwise and Codable members) are pure; local functions have no index

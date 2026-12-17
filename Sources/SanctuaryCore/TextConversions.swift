@@ -56,7 +56,7 @@ extension Solver {
             let t = f.typeName, TextConversions.memberNames.contains(f.name)
         else { return false }
         return TextConversions.requirements.contains { r in
-            r.members.contains(f.name) && (t == r.proto || conforms(t, to: r.proto, seen: []))
+            r.members.contains(f.name) && (t == r.proto || conforms(f, to: r.proto))
         }
     }
 }

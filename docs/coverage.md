@@ -82,7 +82,7 @@ Fixture names are `Coverage<Name>.swift` unless stated. Mutation: `corpus` is `C
 | C function of another C library (`CFixture.fixture_add`) | — | few | covered-unknown (`.unknown` naming the module and symbol; `assume:` vouches, and an unused entry is reported) | DepProject |
 | C struct field, enumerator, object-like macro, imported struct `init` | dependency code | many | covered (pure data) | DepProject |
 | public protocol declared in a dependency | `server` through Hummingbird, NIO | many | covered (closed world under `--dependencies all`, open otherwise) | DepProject |
-| dependency code the build did not compile (other platform, inactive `#if`) | swift-nio, swift-collections | ~1.9k functions in `server/` | covered by name inside its own package (a project call to it is not traced) | none |
+| dependency code the build did not compile (other platform, inactive `#if`, a whole file of a compiled target) | swift-nio, swift-collections | ~1.9k functions in `server/` | covered by name inside its own package (a project call to it is not traced) | DepProject (`OtherPlatform`) |
 
 ## Precision rules
 
@@ -109,9 +109,17 @@ Fixture names are `Coverage<Name>.swift` unless stated. Mutation: `corpus` is `C
   `Int.max`), `Swift.==` on two metatypes (`T.self == Int.self`), and a subscript that is not `Dictionary`'s key
   lookup (`Array.subscript`). Containers and protocols (`Array.==`, `Equatable.!=`, `Dictionary.subscript`) keep
   the union, because they compare elements of any type. What stays imprecise: a `Dictionary` or `Set` of a type
-  the index does not name, `Sequence.lazy`, `zip` and `allSatisfy` over any sequence, and conformances found by
-  the simple name of a nested type (`Storage`, `Iterator`), so a package's many `Iterator.next()` count as one
-  type.
+  the index does not name, and `Sequence.lazy`, `zip` and `allSatisfy` over any sequence.
+- Conformances are keyed by the nested type path (`Parent.Iterator`), not the simple name, so a package's many
+  `Iterator` types are different types. An extension is keyed by the path as written; a key matches a type when one
+  path ends with the other (`extension Module.Parent.Iterator` against `Parent.Iterator`), which joins a top-level
+  `Iterator` with a nested one: imprecise, never unsound. A typealias spelled in an extension is not resolved.
+- A call that names a source type through its parent (`Outer.Inner(x)`) runs that type's initialisers, and
+  `self.init(...)` runs an initialiser of the enclosing type, in syntactic reads (index mode has the symbol).
+- `type(of:)` runs no code, and an imported C string constant read as a static property
+  (`FileAttributeKey.modificationDate`) is data.
+- A `.swift` file of a compiled target that the build skipped whole (another platform) is read by name, so a call
+  from a `#if` branch into it finds the callee. Its functions join the by-name unions of their own package.
 - A node of a `#if` branch the build did not compile (`twins`) is reached only from a call that resolved to a node
   of the same file; a node of the same qualified name in another file or package is another function.
 - Default argument expressions are charged to the callee, so every call carries their effects even when

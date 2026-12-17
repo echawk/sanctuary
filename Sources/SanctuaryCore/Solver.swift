@@ -32,6 +32,8 @@ final class Solver {
     var dispatchWarnings: Set<String> = []
     /// Source implementations that framework code calls back, per trigger (see FrameworkCallbacks).
     var callbackCache: [CallbackKind: [String?: [FuncInfo]]] = [:]
+    var conformanceCache: [String: Set<String>] = [:]
+    var conformKeysByLast: [Substring: [String]]?
     /// Unknown callee sites in the project's own functions, and (separately) in dependency functions.
     var unknownCounts: [String: Int] = [:]
     var dependencyUnknownCounts: [String: Int] = [:]
@@ -285,9 +287,9 @@ final class Solver {
 
     /// Protocol requirements bound concrete methods of conforming types.
     func requirements(for f: FuncInfo) -> [FuncInfo] {
-        guard f.kind == .function || f.kind == .initializer, let t = f.typeName,
-            let protos = facts.conforms[t]
+        guard f.kind == .function || f.kind == .initializer, let t = f.typePath
         else { return [] }
+        let protos = directConformances(of: t)
         return (byName[f.name] ?? []).filter {
             $0.kind == .requirement && $0.declared != nil && protos.contains($0.typeName ?? "")
                 && $0.labels == f.labels
