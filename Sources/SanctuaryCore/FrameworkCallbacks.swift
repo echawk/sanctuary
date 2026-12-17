@@ -118,11 +118,14 @@ extension Solver {
     }
 
     /// Callbacks triggered by a call or reference named `name`.
-    func callbackTargets(named name: String, labels: [String]?, from f: FuncInfo) -> [FuncInfo] {
+    func callbackTargets(named name: String, labels: [String]?, from f: FuncInfo, decodes: String? = nil)
+        -> [FuncInfo]
+    {
         var seen: Set<Int> = []
         var out: [FuncInfo] = []
         for k in FrameworkCallbacks.kinds(named: name, labels: labels) {
-            for n in callbackTargets(k, from: f) where seen.insert(n.id).inserted { out.append(n) }
+            for n in narrowed(callbackTargets(k, from: f), kind: k, decodes: decodes)
+            where seen.insert(n.id).inserted { out.append(n) }
         }
         return out
     }
@@ -130,9 +133,11 @@ extension Solver {
 
 extension Solver {
     /// Callbacks triggered by an external symbol the index recorded (index mode).
-    func callbackTargets(external qn: QualifiedName, kindOfSymbol o: IndexOcc, from f: FuncInfo)
-        -> [FuncInfo]
-    {
+    func callbackTargets(
+        external qn: QualifiedName, kindOfSymbol o: IndexOcc, from f: FuncInfo, at loc: SourceLoc
+    ) -> [FuncInfo] {
+        // `decode(T.self)`: the type the syntax of this call names (see `narrowed`).
+        let decodes = o.name.hasPrefix("decode") ? f.calls.first { $0.nameLoc == loc }?.decodes : nil
         let base = QualifiedNames.baseName(of: o.name)
         let sig = QualifiedNames.signature(of: o.name)
         let labels =
@@ -145,9 +150,32 @@ extension Solver {
         var out: [FuncInfo] = []
         for k in FrameworkCallbacks.kinds(named: name, labels: labels)
         where (inStandard || k == .encoding || k == .decoding) && indexTriggers(k, name: name, owner: owner) {
-            for n in callbackTargets(k, from: f) where seen.insert(n.id).inserted { out.append(n) }
+            for n in narrowed(callbackTargets(k, from: f), kind: k, decodes: decodes)
+            where seen.insert(n.id).inserted { out.append(n) }
         }
         return out
+    }
+}
+
+extension Solver {
+    /// Types of the toolchain whose `init(from:)` is known not to call back into source.
+    static let toolchainDecodables: Set<String> = [
+        "String", "Bool", "Int", "Int8", "Int16", "Int32", "Int64", "UInt", "UInt8", "UInt16", "UInt32",
+        "UInt64", "Double", "Float", "UUID", "Date", "Data", "URL", "Decimal",
+    ]
+
+    /// `decode(T.self)` calls `T.init(from:)` and no other, so a call that spells `T` reaches that one implementation
+    /// instead of every `init(from:)` of the package. Only a name that is certain is narrowed: a source type with an
+    /// `init(from:)` of its own (the synthesised one decodes its stored properties, whose types may be any source
+    /// type, so it keeps the union), or a toolchain type. A generic parameter, an alias, an associated type or a
+    /// name no analysed source declares may stand for any type, and keeps the union.
+    func narrowed(_ nodes: [FuncInfo], kind: CallbackKind, decodes: String?) -> [FuncInfo] {
+        guard kind == .decoding, let t = decodes, !facts.typeParameterNames.contains(t) else { return nodes }
+        if facts.typeNames.contains(t) {
+            let own = nodes.filter { $0.typeName == t }
+            return own.isEmpty ? nodes : own
+        }
+        return Self.toolchainDecodables.contains(t) ? [] : nodes
     }
 }
 

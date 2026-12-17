@@ -172,6 +172,13 @@ the index store does not contain (a file outside the built target, or a package 
 built), and when no index is given. The summary line says how many functions took each path
 (`index mode: N functions resolved by USR, M syntactically`).
 
+A store also keeps the units of every earlier build (another configuration, another branch). IndexStoreDB unions
+the units of a file, and a unit written before the file was last edited describes lines that no longer exist:
+calls resolve to the wrong callee and functions are not found. sanctuary leaves such units out (a unit named for
+the file, `Name.o-<hash>`, older than the file); a file left with no fresh unit is read by name. The run prints
+`N stale index units ignored`, and the JSON report has `staleIndexUnits` and `staleIndexFiles`. Rebuild in debug,
+from a scratch path only the gate builds into, to index those files again.
+
 Details, limits and the catalog format are in [`docs/index-store.md`](docs/index-store.md).
 
 ## Effects
@@ -291,6 +298,12 @@ declaration marked `// mutate: a, b` (a framework callback, a wrapper accessor, 
 has effects inserted into its body, and the named `@Pure` drivers must report them
 (`MutationCallbackTests`). Annotated functions of that file are mutated like the main corpus.
 
+`PrecisionTests.swift` holds the precision cases, each next to a mutation in which the effect is real:
+implicit member expressions, `decode(T.self)`, Objective-C class spelling and stale index units. The dependency
+suites delete their `dep-*` build folders when the test process exits and report a folder they cannot delete.
+The harnesses report infrastructure errors (a store that cannot be read, a missing toolchain) instead of treating
+them as a mutant that failed to compile or as a silent skip.
+
 Coverage floor (CI gate): `SANCTUARY_FLOOR=90`.
 
 ## Dependencies
@@ -344,6 +357,11 @@ See [`docs/index-store.md`](docs/index-store.md) for the details, the cost and t
   conformance in another module is not); members the compiler synthesises for a source type
   (`rawValue`, `allCases`, memberwise and Codable members) are pure; local functions have no index
   symbols, so their bodies count in the enclosing declaration; unknown frameworks are `.unknown`.
+- Both modes: an implicit member expression (`.name(...)`) can only name a static member or an enum case, so
+  instance methods of that name are not candidates; with neither, it is an unknown callee, never a same-named
+  function elsewhere. `decode(T.self)` reaches `T.init(from:)` only when `T` is a toolchain type or a source type
+  with its own `init(from:)`, and no generic parameter, associated type or typealias is called `T`; otherwise the
+  union of the package's `init(from:)` stays.
 - Syntactic mode: see `docs/index-store.md`; it is sound but imprecise for source callees and can
   miss framework property reads and framework calls hidden behind a same-named source method.
 

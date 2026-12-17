@@ -49,6 +49,11 @@ struct CallSite {
     var callback: CallbackKind?
     /// Position of the callee name token (where the index records the occurrence); calls only.
     var nameLoc: SourceLoc?
+    /// A member call with no receiver (`.name(...)`): Swift looks the name up among the static members and
+    /// enum cases of the contextual type, never among instance methods.
+    var implicitMember = false
+    /// `decode(T.self)` and `decodeIfPresent(T.self)`: the type decoded, when the argument spells it.
+    var decodes: String?
     var isReference: Bool { labels == nil }
 }
 
@@ -95,6 +100,8 @@ final class FuncInfo {
     /// Where the owning property or subscript is declared (accessor and property-initialiser nodes).
     var ownerLoc: SourceLoc?
     /// Where the index records the definition, when that differs from `loc`.
+    /// Declared `static` or `class`: the only functions an implicit member expression (`.name(...)`) can name.
+    var isStatic = false
     var defLoc: SourceLoc?
     /// The function whose body declares this one (local functions); nil for members and globals.
     var parent: FuncInfo?
@@ -166,6 +173,9 @@ struct ProgramFacts {
     var funcs: [FuncInfo] = []
     var typeNames: Set<String> = []
     var enumCases: Set<String> = []
+    /// Names that a generic parameter, an associated type or a typealias declares: a metatype argument spelled
+    /// with one of them (`decode(Item.self)`) may be any type, whatever a struct of that name does.
+    var typeParameterNames: Set<String> = []
     var conforms: [String: Set<String>] = [:]
     var userEffects: [EffectName: [EffectName]] = [:]
     var globalVars: Set<String> = []

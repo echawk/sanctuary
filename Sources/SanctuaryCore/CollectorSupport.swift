@@ -17,6 +17,8 @@ struct NodeSpec {
     var runsOnRead = false
     /// Where the owning property or subscript is declared (accessor nodes only).
     var ownerLoc: SourceLoc?
+    /// Declared `static` or `class`.
+    var isStatic = false
 }
 
 /// A property or subscript whose accessors are collected as nodes.
@@ -37,6 +39,19 @@ struct Owner {
 }
 /// Syntax helpers shared by the collector. None needs state.
 enum Syntactic {
+    /// `decode(T.self, ...)` and `decodeIfPresent(T.self, ...)`: the simple name `T` when the first argument is
+    /// `T.self` or `Module.T.self`; nil for any other argument (a generic parameter, `[T].self`, a metatype value).
+    static func decodedType(_ call: FunctionCallExprSyntax, name: String) -> String? {
+        guard name == "decode" || name == "decodeIfPresent",
+            let first = call.arguments.first, first.label == nil,
+            let m = first.expression.as(MemberAccessExprSyntax.self), m.declName.baseName.text == "self",
+            let base = m.base
+        else { return nil }
+        if let d = base.as(DeclReferenceExprSyntax.self) { return d.baseName.text }
+        if let b = base.as(MemberAccessExprSyntax.self), b.base != nil { return b.declName.baseName.text }
+        return nil
+    }
+
     static let compoundAssignments: Set<String> = [
         "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "&+=", "&-=", "&*=", "??=",
     ]

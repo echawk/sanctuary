@@ -269,8 +269,17 @@ func printSummary(_ report: Report) {
         let unknown = report.trust.unknownCallees.values.reduce(0, +)
         print(
             "sanctuary: index mode: \(ix.functionsIndexed) functions resolved by USR, "
-                + "\(ix.functionsSyntactic) syntactically (file not in the index), "
+                + "\(ix.functionsSyntactic - ix.functionsUnmatched) syntactically (file not in the index), "
+                + "\(ix.functionsUnmatched) read by name (in the index, definition not found), "
                 + "\(unknown) unknown callee sites in \(report.trust.unknownCallees.count) APIs")
+        if ix.staleIndexUnits > 0 {
+            note(
+                "\(ix.staleIndexUnits) stale index units ignored (the source of "
+                    + "\(ix.staleIndexFiles.count) files changed after they were written); "
+                    + "a file with no fresh unit is read by name. Rebuild in debug, from a scratch path only "
+                    + "the gate uses."
+            )
+        }
         if ix.dependencyFunctions > 0 {
             let sites = report.trust.dependencyUnknownCallees.values.reduce(0, +)
             print(

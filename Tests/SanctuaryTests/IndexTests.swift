@@ -190,7 +190,7 @@ import Testing
         let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent(".build/sanctuary-index-tests/fallback")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
+        defer { Cleanup.remove(dir) }
         let indexed = dir.appendingPathComponent("A.swift")
         try "func a() {}\n".write(to: indexed, atomically: true, encoding: .utf8)
         _ = try IndexHarness.run([
@@ -215,7 +215,7 @@ import Testing
         let fm = FileManager.default
         try fm.createDirectory(
             at: root.appendingPathComponent(".build/out/v5"), withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: root) }
+        defer { Cleanup.remove(root) }
         #expect(try IndexBuild.locateStore(package: root.path) == root.path + "/.build/out")
         #expect(throws: IndexStoreError.self) { try IndexBuild.locateStore(package: root.path + "/missing") }
     }
@@ -295,7 +295,11 @@ enum QualifiedNamesProbe {
     static func swiftUSR(_ usr: String, _ name: String) -> String {
         let scratch = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent(".build/sanctuary-index-tests/names").path
-        try? FileManager.default.createDirectory(atPath: scratch, withIntermediateDirectories: true)
+        do {
+            try FileManager.default.createDirectory(atPath: scratch, withIntermediateDirectories: true)
+        } catch {
+            Issue.record("cannot create \(scratch): \(error)")
+        }
         return QualifiedNames.resolve([usr: name], scratch: scratch)[usr]?.text ?? "<nil>"
     }
 

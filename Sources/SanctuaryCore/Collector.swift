@@ -100,7 +100,18 @@ final class Collector: SyntaxVisitor {
     }
     override func visitPost(_ n: ExtensionDeclSyntax) { leave() }
 
+    override func visit(_ n: GenericParameterSyntax) -> SyntaxVisitorContinueKind {
+        facts.typeParameterNames.insert(n.name.text)
+        return .visitChildren
+    }
+
+    override func visit(_ n: AssociatedTypeDeclSyntax) -> SyntaxVisitorContinueKind {
+        facts.typeParameterNames.insert(n.name.text)
+        return .visitChildren
+    }
+
     override func visit(_ n: TypeAliasDeclSyntax) -> SyntaxVisitorContinueKind {
+        facts.typeParameterNames.insert(n.name.text)
         if Syntactic.isFunctionType(n.initializer.value) { facts.funcAliases.insert(n.name.text) }
         return .visitChildren
     }
@@ -140,7 +151,8 @@ final class Collector: SyntaxVisitor {
                 paramNames: Syntactic.paramNames(clause), attrs: [n.attributes],
                 closureParams: Syntactic.closureParams(clause).0,
                 aliasParams: Syntactic.closureParams(clause).1,
-                paramBuilders: Syntactic.builderParams(clause)))
+                paramBuilders: Syntactic.builderParams(clause),
+                isStatic: n.modifiers.contains { $0.name.text == "static" || $0.name.text == "class" }))
         return .visitChildren
     }
     override func visitPost(_ n: FunctionDeclSyntax) { funcStack.removeLast() }

@@ -221,7 +221,7 @@ extension Solver {
                 unknown = true
                 countUnknown(display, in: f)
             }
-            targets += callbackTargets(external: qn, kindOfSymbol: o, from: f)
+            targets += callbackTargets(external: qn, kindOfSymbol: o, from: f, at: loc)
         }
         addCallEffects(
             effects, site, callee: Callee(unknown: unknown, origin: dispatched.origin, usr: o.usr), in: f)

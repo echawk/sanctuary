@@ -10,8 +10,18 @@ import Foundation
 enum IndexHarness {
     /// Whether a toolchain with `libIndexStore.dylib` and `swiftc` is present. Tests skip when not.
     static let available: Bool = {
-        IndexStoreLocator.isAvailable && (try? run(["--find", "swiftc"])) != nil
+        guard IndexStoreLocator.isAvailable else { return skipped("libIndexStore.dylib not found") }
+        do { _ = try run(["--find", "swiftc"]) } catch {
+            return skipped("xcrun --find swiftc failed: \(error)")
+        }
+        return true
     }()
+
+    /// The index suites are skipped when the toolchain is missing; say so, so a broken environment is not a green run.
+    private static func skipped(_ why: String) -> Bool {
+        FileHandle.standardError.write(Data("sanctuary tests: index suites skipped (\(why))\n".utf8))
+        return false
+    }
 
     private static let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent()
@@ -53,7 +63,7 @@ enum IndexHarness {
     static func analyze(_ source: String, config: Config = Config()) throws -> Report {
         let dir = root.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
+        defer { Cleanup.remove(dir) }
         let file = dir.appendingPathComponent("Snippet.swift")
         try (blanked(source) + prelude).write(to: file, atomically: true, encoding: .utf8)
         let store = dir.appendingPathComponent("store").path

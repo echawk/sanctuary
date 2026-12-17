@@ -42,7 +42,7 @@ extension Solver {
         // Calls through protocol requirements: see ProtocolDispatch.swift.
         let dispatched = dispatchThroughRequirements(targets, at: site.loc, nameBased: true)
         targets = dispatched.targets
-        targets += callbackTargets(named: site.name, labels: site.labels, from: f)
+        targets += callbackTargets(named: site.name, labels: site.labels, from: f, decodes: site.decodes)
         var effects = dispatched.effects
         let hit = catalogHit(site, isTypeCall: isTypeCall)
         if let hit, !(site.kind == .bare && matched && !isTypeCall) { effects.append(contentsOf: hit) }
@@ -93,6 +93,8 @@ extension Solver {
 
     private func methodCandidates(_ site: CallSite, labels: [String], in f: FuncInfo) -> [FuncInfo] {
         var cands = (byName[site.name] ?? []).filter { $0.kind != .initializer && $0.accepts(labels) }
+        // `.name(...)` has no receiver: the contextual type's static members and enum cases are the candidates.
+        if site.implicitMember { cands = cands.filter(\.isStatic) }
         if site.kind == .bare {
             let local = cands.filter { $0.typeName == nil || $0.typeName == f.typeName }
             if !local.isEmpty { cands = local }

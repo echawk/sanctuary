@@ -42,6 +42,9 @@ final class IndexData {
     var scratch = ""
     /// C symbol USR -> the Clang module that declares it (`Darwin`, `CFixture`), as the index records it.
     var cModules: [String: String] = [:]
+    /// Units left out because the file was edited after they were written, and the files they covered.
+    var staleUnits = 0
+    var staleFiles: [String] = []
 
     /// Canonical form of a path, so source paths and index paths compare equal (`/var` vs `/private/var`).
     static func canonical(_ path: String) -> String {
@@ -121,25 +124,91 @@ public enum IndexStoreLocator {
 
     /// Loads the occurrences of `files` from the store at `storePath`. `scratch` holds the on-disk
     /// IndexStoreDB database, which is rebuilt on every run.
+    ///
+    /// A store keeps the units of every earlier build (another configuration, another branch) next to the
+    /// current ones, and IndexStoreDB unions the occurrences of all units of a file. A unit written before the
+    /// file was last edited describes lines that no longer exist, so its symbols sit at wrong positions: calls
+    /// resolve to the wrong callee, and functions are not found at all. Those units are left out: the store is
+    /// opened a second time through a copy of its unit folder without them, and a file left with no fresh unit is
+    /// analysed by name (`IndexData.staleFiles`).
     static func load(storePath: String, files: [String], scratch: String) throws -> IndexData {
-        try FileManager.default.createDirectory(atPath: scratch, withIntermediateDirectories: true)
+        let fm = FileManager.default
+        try fm.createDirectory(atPath: scratch, withIntermediateDirectories: true)
         let lib = try IndexStoreLibrary(dylibPath: try libraryPath())
-        let dbPath = scratch + "/indexdb-\(getpid())-\(UUID().uuidString.prefix(8))"
-        try? FileManager.default.removeItem(atPath: dbPath)
-        defer { try? FileManager.default.removeItem(atPath: dbPath) }
-        let db: IndexStoreDB
-        do {
-            db = try IndexStoreDB(
-                storePath: storePath, databasePath: dbPath, library: lib,
-                waitUntilDoneInitializing: true, listenToUnitEvents: false)
-        } catch {
-            throw IndexStoreError(description: "cannot open index store \(storePath): \(error)")
+        var cleanup: [String] = []
+        defer { for p in cleanup { try? fm.removeItem(atPath: p) } }
+        func open(_ store: String) throws -> IndexStoreDB {
+            let dbPath = scratch + "/indexdb-\(getpid())-\(UUID().uuidString.prefix(8))"
+            try? fm.removeItem(atPath: dbPath)
+            cleanup.append(dbPath)
+            let db: IndexStoreDB
+            do {
+                db = try IndexStoreDB(
+                    storePath: store, databasePath: dbPath, library: lib,
+                    waitUntilDoneInitializing: true, listenToUnitEvents: false)
+            } catch {
+                throw IndexStoreError(description: "cannot open index store \(store): \(error)")
+            }
+            db.pollForUnitChangesAndWait(isInitialScan: true)
+            return db
         }
-        db.pollForUnitChangesAndWait(isInitialScan: true)
+        var db = try open(storePath)
+        let stale = staleUnits(in: db, storePath: storePath, files: files)
+        if !stale.units.isEmpty {
+            let pruned = scratch + "/pruned-store-\(getpid())-\(UUID().uuidString.prefix(8))"
+            cleanup.append(pruned)
+            try prune(storePath: storePath, excluding: stale.units, into: pruned)
+            db = try open(pruned)
+        }
         let data = IndexData(db: db, files: files)
+        data.staleUnits = stale.units.count
+        data.staleFiles = stale.files.sorted()
         data.readCModules(db)
         data.scratch = scratch
         return data
+    }
+
+    /// The units of `files` that were written before the file's last edit. A unit belongs to a file when its name
+    /// starts with the file's stem (`Identifiers.o-1O3L...`, `Identifiers.swift.o-...`): other units merely listing
+    /// the file are not judged, so an edit never costs the index of its neighbours.
+    static func staleUnits(in db: IndexStoreDB, storePath: String, files: [String]) -> (
+        units: Set<String>, files: Set<String>
+    ) {
+        let fm = FileManager.default
+        var unitDates: [String: Date?] = [:]
+        var units: Set<String> = []
+        var staleFiles: Set<String> = []
+        for file in files {
+            let canon = IndexData.canonical(file)
+            guard let edited = (try? fm.attributesOfItem(atPath: canon))?[.modificationDate] as? Date
+            else { continue }
+            let stem = URL(fileURLWithPath: canon).deletingPathExtension().lastPathComponent + "."
+            for unit in db.unitNamesContainingFile(path: canon) where unit.hasPrefix(stem) {
+                if unitDates[unit] == nil {
+                    let attrs = try? fm.attributesOfItem(atPath: storePath + "/v5/units/" + unit)
+                    let written = attrs?[.modificationDate] as? Date
+                    unitDates[unit] = .some(written)
+                }
+                let found: Date? = unitDates[unit] ?? nil
+                if let written = found, written < edited {
+                    units.insert(unit)
+                    staleFiles.insert(file)
+                }
+            }
+        }
+        return (units, staleFiles)
+    }
+
+    /// A store at `dir` whose records are those of `storePath` and whose units are all but `excluding`.
+    static func prune(storePath: String, excluding: Set<String>, into dir: String) throws {
+        let fm = FileManager.default
+        let source = IndexData.canonical(storePath) + "/v5"
+        try fm.createDirectory(atPath: dir + "/v5/units", withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: dir + "/v5/records", withDestinationPath: source + "/records")
+        for name in try fm.contentsOfDirectory(atPath: source + "/units") where !excluding.contains(name) {
+            try fm.createSymbolicLink(
+                atPath: dir + "/v5/units/" + name, withDestinationPath: source + "/units/" + name)
+        }
     }
 }
 
@@ -218,6 +287,12 @@ public struct IndexSummary: Sendable, Codable {
     public var dependencyFunctions: Int = 0
     /// Of those, the ones the build did not compile (another platform or `#if` branch), read by name.
     public var dependencyFunctionsSyntactic: Int = 0
+    /// Index units left out because the source file was edited after they were written (rebuild to index it).
+    public var staleIndexUnits: Int = 0
+    /// The files those units covered; their functions are analysed by name.
+    public var staleIndexFiles: [String] = []
+    /// Project functions whose file is in the index but whose definition was not found there.
+    public var functionsUnmatched: Int = 0
 }
 
 extension IndexData {

@@ -190,8 +190,15 @@ enum AnalysisMode: String {
         case .index:
             let box = ResultBox(count: texts.count)
             DispatchQueue.concurrentPerform(iterations: texts.count) { i in
-                box.set(i, try? IndexHarness.analyze(texts[i]))
+                do {
+                    box.set(i, try IndexHarness.analyze(texts[i]))
+                } catch let e as NSError where e.domain == "IndexHarness" {
+                    box.set(i, nil)  // swiftc rejected the mutant
+                } catch {
+                    box.fail("\(error)")  // the index could not be read: not a mutant that failed to compile
+                }
             }
+            for e in box.failures { Issue.record("index harness: \(e)") }
             return box.results
         }
     }
@@ -201,7 +208,13 @@ enum AnalysisMode: String {
 final class ResultBox: @unchecked Sendable {
     private let lock = NSLock()
     private(set) var results: [Report?]
+    private(set) var failures: [String] = []
     init(count: Int) { results = Array(repeating: nil, count: count) }
+    func fail(_ message: String) {
+        lock.lock()
+        failures.append(message)
+        lock.unlock()
+    }
     func set(_ i: Int, _ r: Report?) {
         lock.lock()
         results[i] = r

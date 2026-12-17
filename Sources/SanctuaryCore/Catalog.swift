@@ -283,6 +283,22 @@ extension Catalog {
     static func lookup(qualified q: QualifiedName, extra: [String: [EffectName]], usr: String)
         -> [EffectName]?
     {
+        if let v = lookupSpelling(q, extra: extra, usr: usr) { return v }
+        // An Objective-C class is named without its `NS` prefix (`Foundation.Number`), but Swift keeps it for
+        // most of them (`NSNumber`, `NSObject`), and the catalog spells the Swift name. The class is the same.
+        if usr.hasPrefix("c:objc("), q.components.count >= 2, q.components[0] == "Foundation",
+            !q.components[1].hasPrefix("NS")
+        {
+            var alt = q
+            alt.components[1] = "NS" + q.components[1]
+            return lookupSpelling(alt, extra: extra, usr: usr)
+        }
+        return nil
+    }
+
+    private static func lookupSpelling(_ q: QualifiedName, extra: [String: [EffectName]], usr: String)
+        -> [EffectName]?
+    {
         if let v = extra[usr] { return v }
         guard !q.components.isEmpty else { return nil }
         let k = keys(for: q, extra: extra)

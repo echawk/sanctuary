@@ -116,7 +116,8 @@ extension Collector {
             f.calls.append(
                 CallSite(
                     loc: here, kind: .member, qualifier: q, name: name, labels: labels,
-                    display: (q.map { "\($0).\(name)" } ?? ".\(name)") + sig, nameLoc: loc(m.declName)))
+                    display: (q.map { "\($0).\(name)" } ?? ".\(name)") + sig, nameLoc: loc(m.declName),
+                    implicitMember: m.base == nil, decodes: Syntactic.decodedType(n, name: name)))
         } else if callee.is(ArrayExprSyntax.self) || callee.is(DictionaryExprSyntax.self)
             || callee.is(ClosureExprSyntax.self)
         {

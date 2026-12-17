@@ -483,6 +483,10 @@ final class Solver {
                 dependencyFunctions: facts.funcs.filter { $0.isDependency && $0.hasBody }.count,
                 dependencyFunctionsSyntactic: facts.funcs.filter {
                     $0.isDependency && $0.hasBody && !isIndexed($0)
+                }.count,
+                staleIndexUnits: indexData?.staleUnits ?? 0, staleIndexFiles: indexData?.staleFiles ?? [],
+                functionsUnmatched: facts.funcs.filter {
+                    !$0.isDependency && $0.hasBody && !isIndexed($0) && indexState.files.contains($0.loc.file)
                 }.count)
         }
         return r

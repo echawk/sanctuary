@@ -29,6 +29,15 @@ struct DependencyBuild {
         let dir = root.appendingPathComponent("dep-" + UUID().uuidString)
         let fm = FileManager.default
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        Cleanup.register(dir)
+        do { return try build(in: dir, edit: edit) } catch {
+            Cleanup.remove(dir)
+            throw error
+        }
+    }
+
+    private static func build(in dir: URL, edit: (String, String) -> String) throws -> DependencyBuild {
+        let fm = FileManager.default
         var originals: [String: String] = [:]
         var appFiles: [String] = []
         let en = fm.enumerator(atPath: fixtures.path)
@@ -86,5 +95,39 @@ struct DependencyBuild {
         return Analyzer.analyze(inputs, config: config, index: handle)
     }
 
-    func remove() { try? FileManager.default.removeItem(at: directory) }
+    func remove() { Cleanup.remove(directory) }
+}
+
+/// The `dep-*` build folders of the run, deleted when the test process exits: the suites share their builds in
+/// static properties, so there is no per-test teardown, and each folder is about 60 MB. A folder that cannot be
+/// deleted is reported on stderr instead of being ignored.
+enum Cleanup {
+    nonisolated(unsafe) private static var folders: [URL] = []
+    private static let lock = NSLock()
+    private static let installed: Void = {
+        atexit {
+            for d in Cleanup.registered() { Cleanup.remove(d) }
+        }
+    }()
+
+    static func register(_ dir: URL) {
+        _ = installed
+        lock.lock()
+        folders.append(dir)
+        lock.unlock()
+    }
+
+    fileprivate static func registered() -> [URL] {
+        lock.lock()
+        defer { lock.unlock() }
+        return folders
+    }
+
+    static func remove(_ dir: URL) {
+        guard FileManager.default.fileExists(atPath: dir.path) else { return }
+        do { try FileManager.default.removeItem(at: dir) } catch {
+            FileHandle.standardError.write(
+                Data("sanctuary tests: cannot delete \(dir.path): \(error)\n".utf8))
+        }
+    }
 }

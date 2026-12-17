@@ -17,7 +17,18 @@ with the compiler's own: the Swift index store written by a debug build.
   `swiftlang/indexstore-db`, pinned to a commit (`release/6.4.4`; the repository has no semver tags).
   It needs macOS 14.
 - `<paths...>` must be the files that the build compiled. Files missing from the store are analysed
-  syntactically (summary line, `report.index.functionsSyntactic`).
+  syntactically (summary line, `report.index.functionsSyntactic`). A function in an indexed file whose definition
+  the store does not have at its position is read by name too, and counted apart (`functionsUnmatched`).
+- **Stale units.** A store keeps the units of every earlier build next to the current ones: the swiftbuild
+  backend writes `.build/out` for every configuration, and a unit is only replaced by a build with the same output
+  path. IndexStoreDB unions all units of a file, so after an edit (or a branch switch) the old unit puts symbols
+  at lines that no longer hold them: a call resolves to whatever sat there before, and functions are not found
+  (on a real-world codebase this was 635 functions read by name and 90 false `UndeclaredEffect` errors). sanctuary judges the units
+  named for a file (`Name.o-<hash>`): one older than the file's modification time is stale. The store is opened a
+  second time through a scratch copy of its unit folder without them, a file left with no fresh unit is read by name, and
+  the run says so (`N stale index units ignored`; JSON `staleIndexUnits`, `staleIndexFiles`). The conservative
+  direction: a file touched without a change loses its index until the next build, never the reverse. To keep the
+  index of a gate fresh, build into a scratch path that only the gate uses.
 - Temporary files (IndexStoreDB's database, the demangler input) go under `--scratch`, by default
   `<store>/../sanctuary-scratch`, and are removed after the run.
 - `sanctuary dump-index <store> <files>` prints every occurrence the store has for the files (name,

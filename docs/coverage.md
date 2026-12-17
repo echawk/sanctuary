@@ -83,6 +83,21 @@ Fixture names are `Coverage<Name>.swift` unless stated. Mutation: `corpus` is `C
 | public protocol declared in a dependency | `server` through Hummingbird, NIO | many | covered (closed world under `--dependencies all`, open otherwise) | DepProject |
 | dependency code the build did not compile (other platform, inactive `#if`) | swift-nio, swift-collections | ~1.9k functions in `server/` | covered by name inside its own package (a project call to it is not traced) | none |
 
+## Precision rules
+
+- An implicit member expression `.name(...)` names a static member or an enum case of the contextual type. In
+  syntactic mode only `static` and `class` functions of that name are candidates; with none and no enum case of
+  that name it is an unknown callee. It never takes an instance method, or a function of another module.
+- `decode(T.self)` and `decodeIfPresent(T.self, ...)` reach `T.init(from:)` alone when `T` is a toolchain type
+  (`String`, the integer and floating types, `Bool`, `UUID`, `Date`, `Data`, `URL`, `Decimal`) or a source type with
+  its own `init(from:)`. A source type with the synthesised initialiser keeps the union (its stored properties may
+  be any source type), as does a generic parameter, an associated type, a typealias, `[T].self` or a metatype value.
+  The dispatch of `any Decoder` itself is the standard library's protocol: its requirements are pure by the
+  `Swift.*` catalog entry, and source conformances of `Decoder` in the caller's package stay targets. The decoder
+  is a value the caller supplies, so what it does is charged where it is made, as for closure parameters.
+- Objective-C classes are spelled without their `NS` prefix in qualified names (`Foundation.Number`). A lookup that
+  misses retries with the prefix for an Objective-C symbol, so `Foundation.NSNumber.*` applies to it.
+
 ## Imprecision that is designed in
 
 - A callback into source is the union of every implementation of the protocol requirement, filtered by

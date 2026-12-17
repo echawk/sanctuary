@@ -10,6 +10,7 @@ extension Collector {
             id: nextID, name: spec.name, typeName: typeStack.last, kind: isReq ? .requirement : spec.kind,
             params: spec.params, loc: spec.loc, hasBody: spec.hasBody)
         nextID += 1
+        f.isStatic = spec.isStatic
         f.locals.formUnion(spec.paramNames)
         f.closureParams = spec.closureParams
         f.aliasParams = spec.aliasParams
