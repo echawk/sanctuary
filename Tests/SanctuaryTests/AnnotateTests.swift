@@ -323,11 +323,10 @@ private func check(_ text: String, config: Config = requireAll) -> Report {
 
     // MARK: the CLI over files
 
-    /// The annotated text passes the repo swift-format config under `--strict`, unchanged (the CI gate).
+    /// The annotated text passes the repository's `.swift-format` under `--strict`, unchanged.
     @Test func annotatedOutputPassesSwiftFormat() throws {
         let config = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("server/.swift-format")
+            .deletingLastPathComponent().appendingPathComponent(".swift-format")
         let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent(".build/annotate-tests/\(UUID().uuidString)")
         defer { Cleanup.remove(dir) }

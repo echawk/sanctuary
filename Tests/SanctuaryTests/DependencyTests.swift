@@ -123,7 +123,11 @@ import Testing
         let packages = try DependencySources.packages(buildRoot: b.buildRoot)
         #expect(packages.map(\.name) == ["FixtureDep"])
         #expect(packages.first?.kind == "path")
-        #expect(DependencySources.buildRoot(forStore: b.store) == b.buildRoot)
+        // Compared standardized: Foundation drops a leading /private (a checkout under /private/tmp).
+        #expect(
+            DependencySources.buildRoot(forStore: b.store)
+                .map { URL(fileURLWithPath: $0).standardizedFileURL.path }
+                == URL(fileURLWithPath: b.buildRoot).standardizedFileURL.path)
     }
 }
 

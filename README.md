@@ -22,6 +22,19 @@ The attributes are peer macros that expand to nothing, so release builds are
 unchanged and swiftc checks that the spelling resolves. (Peer macros cannot attach to
 accessors: put the attribute on the property, or on a `get`/`set` only for the checker.)
 
+## Installation
+
+Add the package to `Package.swift` and depend on the `Sanctuary` library from each target you annotate:
+
+```swift
+.package(url: "https://github.com/echawk/sanctuary.git", branch: "main"),
+// ...
+.target(name: "App", dependencies: [.product(name: "Sanctuary", package: "sanctuary")]),
+```
+
+Build the checker with `swift build -c release --product sanctuary` (macOS; index mode needs the toolchain's
+`libIndexStore`, see `docs/index-store.md`). The design decisions behind the rules are in `docs/design.md`.
+
 ## Usage
 
 ```sh
@@ -408,7 +421,9 @@ suites delete their `dep-*` build folders when the test process exits and report
 The harnesses report infrastructure errors (a store that cannot be read, a missing toolchain) instead of treating
 them as a mutant that failed to compile or as a silent skip.
 
-Coverage floor (CI gate): `SANCTUARY_FLOOR=90`.
+Before a change lands, run `swift test`, `swift format lint --strict --recursive Sources Tests Package.swift` and
+`swiftlint lint --strict` from the repository root; line coverage (`swift test --enable-code-coverage`) stays at or
+above 90%.
 
 ## Dependencies
 

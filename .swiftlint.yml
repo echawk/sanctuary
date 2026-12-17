@@ -1,10 +1,93 @@
-# SwiftLint for the sanctuary package (docs/swift-quality.md). Shared rules and the banned
-# constructs come from the repo-root .swiftlint.yml; run in strict mode from this folder.
-
-parent_config: ../../.swiftlint.yml
+# SwiftLint for sanctuary. Run in strict mode from the repository root: `swiftlint lint --strict`.
 
 included:
   - Sources
   - Tests
 excluded:
   - .build
+
+disabled_rules:
+  - trailing_comma
+  - opening_brace
+  - sorted_imports
+force_unwrapping:
+  severity: error
+force_try:
+  severity: error
+force_cast:
+  severity: error
+identifier_name:
+  min_length:
+    warning: 1
+    error: 1
+opt_in_rules:
+  - force_unwrapping
+  - empty_count
+  - closure_end_indentation
+  - fatal_error_message
+  - first_where
+  - contains_over_filter_count
+  - private_over_fileprivate
+cyclomatic_complexity:
+  warning: 10
+  error: 20
+function_body_length:
+  warning: 40
+  error: 100
+type_body_length:
+  warning: 450
+  error: 500
+file_length:
+  warning: 500
+  error: 700
+line_length:
+  warning: 120
+  error: 200
+  ignores_urls: true
+  ignores_comments: false
+nesting:
+  type_level:
+    warning: 2
+    error: 3
+large_tuple:
+  warning: 3
+  error: 4
+custom_rules:
+  banned_fatal_error:
+    name: "No fatalError or preconditionFailure"
+    regex: '\b(fatalError|preconditionFailure)\s*\('
+    message: "A crash takes down the whole process. Throw a typed error instead."
+    severity: error
+    excluded: ".*/Tests/.*"
+  banned_unchecked_sendable:
+    name: "No @unchecked Sendable"
+    regex: '@unchecked\s+Sendable'
+    message: "Prove Sendable to the compiler; @unchecked hides data races."
+    severity: error
+    excluded: ".*/Tests/.*"
+  banned_nonisolated_unsafe:
+    name: "No nonisolated(unsafe)"
+    regex: 'nonisolated\s*\(\s*unsafe\s*\)'
+    message: "Use an actor or a Sendable value instead of opting out of isolation."
+    severity: error
+    excluded: ".*/Tests/.*"
+  process_or_shell:
+    name: "No Process or shell in app or server code"
+    regex: '\bProcess\s*\(|\bNSTask\b|/bin/(ba|z)?sh\b|posix_spawn'
+    message: "Request handlers and app code must not run processes or shells (command injection)."
+    severity: error
+    excluded: ".*/Tests/.*"
+  logging_secrets:
+    name: "Never log secrets or tokens"
+    regex: '(print|logger\.[a-z]+|log\.[a-z]+)\s*\([^)\n]*(secret|token|password)'
+    match_kinds:
+      - identifier
+    message: "Secrets and tokens must never reach a log line."
+    severity: error
+    excluded: ".*/Tests/.*"
+  disabled_tls_verification:
+    name: "TLS verification stays on"
+    regex: '(?i)(verifyTLS|verifyCertificate|disableTLSVerification|allowsInsecure|trustAll)\s*[:=]\s*(false|true)|\.insecure\b'
+    message: "Never turn off certificate checks; outbound calls must verify TLS."
+    severity: error
+    excluded: ".*/Tests/.*"

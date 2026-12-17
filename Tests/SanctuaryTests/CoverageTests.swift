@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-/// Every construct a real-world codebase uses has a fixture (`Fixtures/Coverage*.swift`) whose declarations carry their expected
+/// Every construct in the matrix has a fixture (`Fixtures/Coverage*.swift`) whose declarations carry their expected
 /// inferred effects in a trailing `// expect:` comment. Each fixture runs in both modes. The matrix is in
 /// `docs/coverage.md`.
 @Suite struct CoverageTests {

@@ -1,6 +1,6 @@
 import Foundation
 
-// Declaration forms a real-world codebase uses: enums with payloads, synthesised conformances, observers, operators, subscripts,
+// Declaration forms used in practice: enums with payloads, synthesised conformances, observers, operators, subscripts,
 // existentials, singletons, `deinit`, `defer`, typed throws, default arguments, local types, callAsFunction.
 
 enum Shape {

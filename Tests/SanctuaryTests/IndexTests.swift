@@ -216,7 +216,10 @@ import Testing
         try fm.createDirectory(
             at: root.appendingPathComponent(".build/out/v5"), withIntermediateDirectories: true)
         defer { Cleanup.remove(root) }
-        #expect(try IndexBuild.locateStore(package: root.path) == root.path + "/.build/out")
+        // Compared standardized: Foundation drops a leading /private (a checkout under /private/tmp).
+        #expect(
+            try IndexBuild.locateStore(package: root.path)
+                == root.appendingPathComponent(".build/out").standardizedFileURL.path)
         #expect(throws: IndexStoreError.self) { try IndexBuild.locateStore(package: root.path + "/missing") }
     }
 }
