@@ -134,7 +134,15 @@ extension Solver {
             for n in narrowed(callbackTargets(k, from: f), kind: k, decodes: decodes)
             where seen.insert(n.id).inserted { out.append(n) }
         }
+        recordCallbacks(out, from: f)
         return out
+    }
+}
+
+extension Solver {
+    /// Remembers which call edges a framework callback produced, so `sanctuary why` can name them.
+    func recordCallbacks(_ nodes: [FuncInfo], from f: FuncInfo) {
+        for n in nodes { callbackPairs.insert(f.id << 32 | n.id) }
     }
 }
 
@@ -162,6 +170,7 @@ extension Solver {
             for n in narrowed(callbackTargets(k, from: f), kind: k, decodes: decodes)
             where seen.insert(n.id).inserted { out.append(n) }
         }
+        recordCallbacks(out, from: f)
         return out
     }
 }

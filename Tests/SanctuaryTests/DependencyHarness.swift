@@ -76,6 +76,13 @@ struct DependencyBuild {
 
     /// The report of `App` with dependency selection `selection`.
     func analyze(_ selection: DependencySelection = .all, config: Config = Config()) throws -> Report {
+        try analyzeFull(selection, config: config).report
+    }
+
+    /// The report, and the solved graph `sanctuary why` reads.
+    func analyzeFull(
+        _ selection: DependencySelection = .all, config: Config = Config()
+    ) throws -> (report: Report, provenance: Provenance) {
         var config = config
         config.dependencies = selection
         let scratch = directory.appendingPathComponent("sanctuary").path
@@ -92,7 +99,8 @@ struct DependencyBuild {
                 SourceInput(path: $0.path, text: originals[$0.path] ?? $0.text, package: $0.package)
             }
         }
-        return Analyzer.analyze(inputs, config: config, index: handle)
+        let full = Analyzer.analyzeFull(inputs, config: config, index: handle)
+        return (full.report, full.provenance)
     }
 
     func remove() { Cleanup.remove(directory) }

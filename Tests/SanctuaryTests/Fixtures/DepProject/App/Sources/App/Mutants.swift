@@ -29,3 +29,34 @@ import FixtureDep
 
 @Pure func mutantDirect9() -> Int { m9(1) }
 @Pure func mutantVia9() -> Int { mid9(1) }
+
+// Project-local unsafe, for the mutation test of `contain_unsafe`: the markers become unsafe statements.
+@Pure func appUnsafeDirect0() -> Int {
+    // MUTATE app0
+    return 1
+}
+func appUnsafeHelper0() -> Int {
+    // MUTATE app0
+    return 1
+}
+@Pure func appUnsafeVia0() -> Int { appUnsafeHelper0() }
+
+@Pure func appUnsafeDirect1() -> Int {
+    // MUTATE app1
+    return 1
+}
+func appUnsafeHelper1() -> Int {
+    // MUTATE app1
+    return 1
+}
+@Pure func appUnsafeVia1() -> Int { appUnsafeHelper1() }
+
+@Pure func appUnsafeDirect2() -> Int {
+    // MUTATE app2
+    return 1
+}
+func appUnsafeHelper2() -> Int {
+    // MUTATE app2
+    return 1
+}
+@Pure func appUnsafeVia2() -> Int { appUnsafeHelper2() }

@@ -169,6 +169,14 @@ public enum Analyzer {
     public static func analyzeWithSites(
         _ inputs: [SourceInput], config: Config = Config(), index: IndexHandle? = nil
     ) -> (report: Report, sites: [AnnotationSite]) {
+        let full = analyzeFull(inputs, config: config, index: index)
+        return (full.report, full.sites)
+    }
+
+    /// `analyzeWithSites`, and the solved graph for `sanctuary why`.
+    public static func analyzeFull(
+        _ inputs: [SourceInput], config: Config = Config(), index: IndexHandle? = nil
+    ) -> (report: Report, sites: [AnnotationSite], provenance: Provenance) {
         var facts = ProgramFacts()
         var parseErrors: [Diagnostic] = []
         for chunk in stride(from: 0, to: inputs.count, by: parseChunk) {
@@ -191,7 +199,7 @@ public enum Analyzer {
         let solver = Solver(facts: facts, config: config, index: index?.data)
         var report = solver.run()
         report.parseErrors = parseErrors
-        return (report, solver.annotationSites())
+        return (report, solver.annotationSites(), Provenance(solver))
     }
 
     private static func parseDiagnostics(_ tree: SourceFileSyntax, path: String) -> [Diagnostic] {

@@ -46,6 +46,8 @@ sanctuary check [--config .sanctuary.yml] [--json report.json] [--report]
                 [-strict-effects=minimal|targeted|complete] <paths...>
 sanctuary assumptions [--config f] [index options] [--all] <paths...>
 sanctuary annotate [check options] [--only glob]... [--write] <paths...>
+sanctuary why <function> [--effect name] [--show-contained] [index and config options] <paths...>
+sanctuary why --summary --effect name [index and config options] <paths...>
 sanctuary print-diagnostic-groups
 sanctuary dump-index <store> <files...>
 ```
@@ -70,6 +72,10 @@ sanctuary dump-index <store> <files...>
 | `-suppress-warnings` | hide the remaining warnings (not combinable with `-Werror` or `-warnings-as-errors`) |
 | `-strict-effects=level` | `minimal`, `targeted` (default) or `complete`; the config key `strict_effects` is overridden by it (see "Unknown effects") |
 | `assumptions [--all]` | list every assumption the run rests on: `unchecked` functions, `assume` and `catalog` entries; `--all` adds the built-in catalog |
+| `why <function>` | where each inferred effect of a function comes from (see "Why does it have this effect?"); `<function>` is a qualified name, with or without its labels, or `file:line`; the other options are those of `annotate` |
+| `--effect name` | with `why`: explain one effect only; says so when the function does not have it |
+| `--show-contained` | with `why`: print the chain below every contained `unsafe` edge (see "Effects") |
+| `--summary` | with `why --effect name`: count the project functions per origin of that effect |
 
 Exit codes: 0 clean or warnings only, 1 at least one error, 2 usage error, parse error, or a missing or
 unreadable index (missing `libIndexStore.dylib`, failed build). Without `--index-store` or `--build` the run
@@ -256,6 +262,27 @@ Migration recipe, for a module that has no annotations yet:
    `MissingEffectAnnotation` remain, except for the unknown list. Running `annotate --write` again changes nothing.
 6. Commit. From then on a new effect in an annotated function is a `check` error, and the annotation is the diff that shows it.
 
+## Why does it have this effect?
+
+`sanctuary why <function>` prints, for each effect the function has, the shortest call chain to its origin, one hop
+per line with `file:line`. The chain ends at a catalog entry, an `assume:` entry (with its reason), an annotation
+(`@Pure` or `@Effects`, with `unchecked:` marked), or the first `.unknown` callee. A hop that a framework callback
+produced is marked. When an annotated callee also infers the effect from its body, the chain goes on into the body
+after the annotation line, because an annotation written by `sanctuary annotate` hides the real cause.
+
+```text
+$ sanctuary why pureViaMiddle --effect clock --index-store dir Sources
+pureViaMiddle() (Sources/App/App.swift:7) has .clock
+  Sources/App/App.swift:7: pureViaMiddle() calls viaMiddle()
+  Sources/FixtureDep/Dep.swift:14: viaMiddle() calls readsClock()
+  Sources/FixtureDep/Dep.swift:10: readsClock() -> catalog entry 'Date()' gives .clock
+```
+
+`<function>` is a qualified name (with or without labels), a property name, or `file:line` (the path may be a
+suffix). A function without the effect says so. `why --summary --effect unsafe` counts the project functions per
+origin, which shows the one API that poisons a codebase, and how many annotations declare an effect that the body
+no longer infers (stale after `contain_unsafe` is switched on).
+
 ## Two modes
 
 | | Syntactic (default) | Index store (`--index-store`, `--build`) |
@@ -289,6 +316,22 @@ Details, limits and the catalog format are in [`docs/index-store.md`](docs/index
 and `.io` covers `fs`, `net`, `db`, `env` and `log`. Declare effects in source (`Effect("name", implies: [...])`)
 or in config.
 
+### Containing `unsafe` in dependencies
+
+With `--dependencies all`, every call into a library that touches memory reaches the standard library's pointer
+APIs (`withUnsafeBytes`, `UnsafeMutableRawPointer.*`, `bindMemory`, ...), which the catalog marks `unsafe`. A
+library that wraps them behind a memory-safe API (a `ByteBuffer`, a database driver) then makes every caller
+`unsafe`. `contain_unsafe: dependencies` stops that: `unsafe` that originates inside a dependency package does not
+propagate to callers outside that package, as `unsafe` inside a safe abstraction does not in Rust. It is off by
+default and trusts the library authors' encapsulation (decision 20 in [`docs/design.md`](docs/design.md)).
+
+- `unsafe` written in the project's own code (a function calling `withUnsafeBytes`) still propagates and is still
+  checked. So does `unsafe` that a dependency reaches through a project callback.
+- A dependency function annotated `(.unsafe)` is an explicit statement and is not contained.
+- Every other effect, and `.unknown`, are unaffected: it fails closed as before.
+- `sanctuary why` still shows the hidden origin: the function lists each contained call as `[contained]`, and
+  `--show-contained` prints the chain below it.
+
 ## Configuration (`.sanctuary.yml`)
 
 ```yaml
@@ -309,6 +352,7 @@ ignore: ["**/Generated/**"]    # files that are skipped
 default_pure: ["Sources/Domain/**"]   # every function there is checked as @Pure
 dependencies: none           # none | all | [package names]: infer effects from dependency sources (index mode)
 pure_text_conversions: true  # the text-conversion convention; false restores the fan-out (see "Text conversions")
+contain_unsafe: none        # none | dependencies: keep a dependency's own unsafe behind its API (see "Containing unsafe")
 ```
 
 Entries without a reason are rejected. The project's entries come first, then the built-in ones;

@@ -22,6 +22,7 @@ import Yams
 ///     strict_effects: targeted      # minimal | targeted | complete; the CLI flag wins
 ///     dependencies: none            # none | all | [package names]: infer effects from dependency sources
 ///     pure_text_conversions: true   # false: text conversions (description, interpolation) fail closed again
+///     contain_unsafe: none          # none | dependencies: dependency `unsafe` stays behind its API (decision 20)
 ///
 /// `include` is not implemented yet (decision 18 of `docs/design.md`).
 public struct Config: Sendable, Codable {
@@ -65,9 +66,12 @@ public struct Config: Sendable, Codable {
     public var dependencies: DependencySelection
     /// The convention that text conversions are pure (`TextConversions.swift`). `false` restores fail-closed.
     public var pureTextConversions: Bool
+    /// Whether `unsafe` that originates in a dependency package reaches callers outside it (decision 20).
+    public var containUnsafe: UnsafeContainment
 
     enum CodingKeys: String, CodingKey {
         case effects, catalog, assume, ignore, werror, wwarning, dependencies
+        case containUnsafe = "contain_unsafe"
         case pureTextConversions = "pure_text_conversions"
         case defaultPure = "default_pure"
         case requireAnnotations = "require_annotations"
@@ -78,9 +82,11 @@ public struct Config: Sendable, Codable {
         effects: [UserEffect] = [], catalog: [CatalogEntry] = [], assume: [AssumeEntry] = [],
         ignore: [String] = [], defaultPure: [String] = [], requireAnnotations: [String] = [],
         werror: [String] = [], wwarning: [String] = [], strictEffects: StrictEffects = .targeted,
-        dependencies: DependencySelection = .none, pureTextConversions: Bool = true
+        dependencies: DependencySelection = .none, pureTextConversions: Bool = true,
+        containUnsafe: UnsafeContainment = .none
     ) {
         self.pureTextConversions = pureTextConversions
+        self.containUnsafe = containUnsafe
         self.dependencies = dependencies
         self.effects = effects
         self.catalog = catalog
@@ -106,6 +112,7 @@ public struct Config: Sendable, Codable {
         strictEffects = try c.decodeIfPresent(StrictEffects.self, forKey: .strictEffects) ?? .targeted
         dependencies = try c.decodeIfPresent(DependencySelection.self, forKey: .dependencies) ?? .none
         pureTextConversions = try c.decodeIfPresent(Bool.self, forKey: .pureTextConversions) ?? true
+        containUnsafe = try c.decodeIfPresent(UnsafeContainment.self, forKey: .containUnsafe) ?? .none
     }
 
     public struct ConfigError: Error, CustomStringConvertible {
@@ -186,4 +193,12 @@ func globMatches(_ pattern: String, _ path: String) -> Bool {
     }
     let pat = Array(pattern)
     return match(pat[...], Array(path)[...]) || match(Array("*/" + pattern)[...], Array(path)[...])
+}
+
+/// Whether `unsafe` that a dependency package performs internally is visible to code outside that package.
+/// - `none` (default): it propagates like every other effect.
+/// - `dependencies`: it stays behind the package's API. `unsafe` that originates in the project's own code, and
+///   every other effect, is unaffected. See decision 20 in `docs/design.md`.
+public enum UnsafeContainment: String, Sendable, Codable, CaseIterable {
+    case none, dependencies
 }

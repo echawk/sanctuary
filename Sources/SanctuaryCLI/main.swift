@@ -15,6 +15,12 @@ let usage = """
                           insert the inferred @Pure or @Effects(...) on every declaration require_annotations
                           checks and that has none; dry run unless --write
                           list the unchecked functions, assume and catalog entries a run rests on
+      sanctuary why <function> [--effect name] [--show-contained] [index and config options] <paths...>
+                          where each inferred effect of a function comes from: the shortest call chain to its
+                          origin (catalog entry, assume, annotation, callback or unknown callee). <function> is a
+                          qualified name or file:line
+      sanctuary why --summary --effect name [options] <paths...>
+                          count the project functions per origin of one effect
       --index-store dir   resolve calls with the type facts in a Swift index store
       --build package     run `swift build` on the package, then use the index store it wrote
                           (<paths...> defaults to <package>/Sources)
@@ -50,6 +56,10 @@ struct Options {
     var printReport = false
     var listAll = false
     var write = false
+    /// `why`: the effect to explain, and the switches.
+    var effect: String?
+    var showContained = false
+    var summary = false
     /// `--only` globs: the files `annotate` edits (repeatable).
     var only: [String] = []
     /// The level given by `-strict-effects=`; nil when the config file decides.
@@ -87,13 +97,15 @@ extension Options {
             "--config": \.configPath, "--json": \.jsonPath, "--baseline": \.baselinePath,
             "--index-store": \.indexStore, "--build": \.buildPackage, "--target": \.target,
             "--scratch": \.scratch, "--build-root": \.buildRoot, "--dependencies": \.dependencyFlag,
+            "--effect": \.effect,
         ]
     }
 
     static var switches: [String: WritableKeyPath<Options, Bool>] {
         [
             "--report": \.printReport, "--timings": \.timings, "--update-baseline": \.updateBaseline,
-            "--all": \.listAll, "--write": \.write,
+            "--all": \.listAll, "--write": \.write, "--show-contained": \.showContained,
+            "--summary": \.summary,
         ]
     }
 }
@@ -249,8 +261,16 @@ func buildRoot(_ options: Options, store: String) throws -> String {
     fail("sanctuary: no workspace-state.json above \(store); pass --build-root <SwiftPM scratch folder>")
 }
 
+/// What one run produced: the report, the annotation sites, the inputs read and the solved graph.
+struct Analysis {
+    var report: Report
+    var sites: [AnnotationSite]
+    var inputs: [SourceInput]
+    var provenance: Provenance
+}
+
 /// Runs the analysis, with type facts when an index store was given or built.
-func analyze(_ options: Options) throws -> (report: Report, sites: [AnnotationSite], inputs: [SourceInput]) {
+func analyze(_ options: Options) throws -> Analysis {
     let t0 = Date()
     var (config, inputs) = try loadInputs(options)
     if let d = options.dependencies { config.dependencies = d }
@@ -273,11 +293,11 @@ func analyze(_ options: Options) throws -> (report: Report, sites: [AnnotationSi
     }
     let t1 = Date()
     if options.timings { note("loaded index and \(inputs.count) files in \(seconds(since: t0)) s") }
-    let (analysed, sites) = Analyzer.analyzeWithSites(inputs, config: config, index: handle)
+    let (analysed, sites, provenance) = Analyzer.analyzeFull(inputs, config: config, index: handle)
     var report = analysed
     if options.timings { note("analysed in \(seconds(since: t1)) s") }
     report.diagnostics = DiagnosticOptions.apply(severities, to: report.diagnostics)
-    return (report, sites, inputs)
+    return Analysis(report: report, sites: sites, inputs: inputs, provenance: provenance)
 }
 
 func printSummary(_ report: Report) {
@@ -394,6 +414,7 @@ func runAnnotate(_ args: [String]) -> Never {
 }
 
 func runOtherSubcommand(_ args: [String]) {
+    if args.first == "why" { runWhy(Array(args.dropFirst())) }
     if args.first == "annotate" { runAnnotate(Array(args.dropFirst())) }
     if args.first == "dump-index", args.count >= 3 { dumpIndex(args) }
     if args == ["print-diagnostic-groups"] {
@@ -409,7 +430,11 @@ func main() {
     guard args.first == "check" else { fail(usage) }
     args.removeFirst()
     let options = parseOptions(args)
-    if options.write || !options.only.isEmpty { fail(usage) }
+    if options.write || !options.only.isEmpty || options.effect != nil || options.showContained
+        || options.summary
+    {
+        fail(usage)
+    }
     do {
         let report = try analyze(options).report
         for d in report.parseErrors { print(d.rendered) }

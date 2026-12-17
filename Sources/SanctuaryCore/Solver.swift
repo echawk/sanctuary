@@ -52,6 +52,14 @@ final class Solver {
     /// it implements a requirement an `assume:` entry bounds.
     var assumedNodes: [Int: String] = [:]
     var assumedBounds: [Int: [(label: String, set: Set<EffectName>)]] = [:]
+    /// Internal name of `unsafe` that originates in a dependency package when `contain_unsafe` is on. It travels
+    /// within its package only; callers in other packages see nothing (decision 20). Never reported.
+    static let containedUnsafe = "unsafe/contained"
+    /// What contained `unsafe` becomes once it crosses its package boundary: it keeps travelling, so that
+    /// `sanctuary why` can show the hidden origin, but it is never part of an inferred set.
+    static let hiddenUnsafe = "unsafe/hidden"
+    /// (caller id, callee id) of edges that a framework callback produced, for `sanctuary why`.
+    var callbackPairs: Set<Int> = []
 
     init(facts: ProgramFacts, config: Config, index: IndexData? = nil) {
         self.facts = facts
@@ -237,8 +245,9 @@ final class Solver {
     /// Jacobi rounds, so the first witness found is a shortest path.
     private func solve() {
         for f in facts.funcs {
-            for (e, w) in intrinsic[f.id] ?? [] where eff[f.id, default: []].insert(e).inserted {
-                wit[f.id, default: [:]][e] = w
+            for (name, w) in intrinsic[f.id] ?? [] {
+                let e = containsUnsafe(of: f) && name == "unsafe" ? Solver.containedUnsafe : name
+                if eff[f.id, default: []].insert(e).inserted { wit[f.id, default: [:]][e] = w }
             }
         }
         var changed = true
@@ -254,9 +263,13 @@ final class Solver {
         for (site, targets) in edges[f.id] ?? [] {
             for g in targets {
                 let seen = g.declared ?? snapshot[g.id] ?? []
-                for e in seen.sorted() where eff[f.id, default: []].insert(e).inserted {
-                    wit[f.id, default: [:]][e] = Witness(site: site, via: g, leaf: g.qualifiedName)
-                    changed = true
+                for e in seen.sorted() {
+                    let crosses = e == Solver.containedUnsafe && (g.package == nil || g.package != f.package)
+                    let name = crosses ? Solver.hiddenUnsafe : e
+                    if eff[f.id, default: []].insert(name).inserted {
+                        wit[f.id, default: [:]][name] = Witness(site: site, via: g, leaf: g.qualifiedName)
+                        changed = true
+                    }
                 }
             }
         }
@@ -425,7 +438,7 @@ final class Solver {
     private func missingAnnotation(_ nodes: [FuncInfo]) -> Diagnostic? {
         let annotated = nodes.contains { $0.declared != nil || !requirements(for: $0).isEmpty }
         guard !annotated, let first = nodes.first else { return nil }
-        let inferred = Set(nodes.flatMap { eff[$0.id] ?? [] })
+        let inferred = Set(nodes.flatMap { visible($0) })
         let loc = first.ownerLoc ?? first.loc
         let names = inferred.sorted().map { "." + $0 }.joined(separator: ", ")
         let fix = inferred.isEmpty ? "@Pure" : annotationText(inferred)
@@ -442,7 +455,8 @@ final class Solver {
     private func report() -> Report {
         var reports: [FunctionReport] = []
         for f in facts.funcs {
-            let inferred = (eff[f.id] ?? []).sorted()
+            // Inside its own package contained `unsafe` is still `unsafe`; the marker never leaves the solver.
+            let inferred = visible(f).sorted()
             let found = f.hasBody ? violations(of: f, inferred: inferred) : []
             diagnostics += found.map { $0.1 }
             reports.append(

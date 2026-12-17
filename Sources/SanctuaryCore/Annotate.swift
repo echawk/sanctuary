@@ -336,7 +336,7 @@ extension Solver {
     func annotationSites() -> [AnnotationSite] {
         declarationGroups().compactMap { nodes -> AnnotationSite? in
             guard let first = nodes.first else { return nil }
-            let inferred = Set(nodes.flatMap { eff[$0.id] ?? [] })
+            let inferred = Set(nodes.flatMap { visible($0) })
             let unknownNode = nodes.first { (eff[$0.id] ?? []).contains("unknown") }
             return AnnotationSite(
                 file: first.loc.file, key: first.ownerLoc ?? first.loc, name: siteName(first),
