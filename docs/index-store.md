@@ -195,6 +195,11 @@ interpolation would call every `description` of every dependency). A call from p
 implementations in P only, the project being one package. A project call that makes a library call a
 dependency type's implementation (a project `Set<SomeNIOType>`) is therefore not seen.
 
+A call whose callee is a concrete scalar of the toolchain (`Int.==`, `String.<`), a metatype comparison, `Int.max`
+or a subscript other than `Dictionary`'s key lookup triggers no callback: it cannot reach a source `==`, `<`,
+`hash(into:)` or `next()`. A `#if` twin (the node of an uncompiled branch with the same name) is only
+joined to a callee of its own file. `docs/coverage.md` lists what stays imprecise.
+
 ### Cost
 
 On `server/` (6.4k project functions, 26k dependency functions in 2.3k files) with a release build of the tool:

@@ -42,7 +42,8 @@ extension Solver {
         // Calls through protocol requirements: see ProtocolDispatch.swift.
         let dispatched = dispatchThroughRequirements(targets, at: site.loc, nameBased: true)
         targets = dispatched.targets
-        targets += callbackTargets(named: site.name, labels: site.labels, from: f, decodes: site.decodes)
+        targets += callbackTargets(
+            named: site.name, labels: site.labels, from: f, decodes: site.decodes, qualifier: site.qualifier)
         var effects = dispatched.effects
         let hit = catalogHit(site, isTypeCall: isTypeCall)
         if let hit, !(site.kind == .bare && matched && !isTypeCall) { effects.append(contentsOf: hit) }

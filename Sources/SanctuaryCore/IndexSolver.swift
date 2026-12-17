@@ -360,10 +360,14 @@ extension Solver {
         for ref in f.propRefs where isInactive(ref.loc) { collectProperty(ref, in: f) }
     }
 
-    /// The twins, in another `#if` branch, of the nodes a call resolved to.
+    /// The twins, in another `#if` branch of the same file, of the nodes a call resolved to.
     func twins(of targets: [FuncInfo]) -> [FuncInfo] {
         guard !indexState.twins.isEmpty else { return [] }
-        return targets.flatMap { indexState.twins[$0.qualifiedName] ?? [] }
+        // A `#if` branch lives in the same file as the branch the compiler built: a node of the same name in
+        // another file or package (`Iterator.next()` of ten sequences) is a different function.
+        return targets.flatMap { t in
+            (indexState.twins[t.qualifiedName] ?? []).filter { $0.loc.file == t.loc.file }
+        }
     }
 }
 

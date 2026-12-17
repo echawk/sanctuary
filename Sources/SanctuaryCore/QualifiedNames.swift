@@ -10,6 +10,14 @@ struct QualifiedName: Hashable {
     var components: [String]
     /// `(label:)` for functions, empty for properties.
     var signature: String
+    /// The demangled symbol as the toolchain printed it (Swift symbols only), for facts the path drops.
+    var detail = ""
+
+    /// `Swift.==` on two metatypes (`T.self == UInt8.self`): it compares types and runs no `==` of a source type.
+    var comparesMetatypes: Bool {
+        components.count == 2 && components[0] == "Swift" && ["==", "!="].contains(components[1])
+            && detail.contains(".Type?")
+    }
 
     var text: String { components.joined(separator: ".") + signature }
     var member: String { components.last ?? "" }
@@ -35,7 +43,7 @@ enum QualifiedNames {
         for (i, s) in swiftUSRs.enumerated() {
             let sig = signature(of: s.name)
             if i < demangled.count, let comps = components(fromDemangled: demangled[i]) {
-                out[s.usr] = QualifiedName(components: comps, signature: sig)
+                out[s.usr] = QualifiedName(components: comps, signature: sig, detail: demangled[i])
             } else {
                 out[s.usr] = QualifiedName(components: [baseName(of: s.name)], signature: sig)
             }

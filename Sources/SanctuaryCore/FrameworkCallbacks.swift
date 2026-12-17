@@ -120,12 +120,17 @@ extension Solver {
     }
 
     /// Callbacks triggered by a call or reference named `name`.
-    func callbackTargets(named name: String, labels: [String]?, from f: FuncInfo, decodes: String? = nil)
-        -> [FuncInfo]
-    {
+    func callbackTargets(
+        named name: String, labels: [String]?, from f: FuncInfo, decodes: String? = nil,
+        qualifier: String? = nil
+    ) -> [FuncInfo] {
         var seen: Set<Int> = []
         var out: [FuncInfo] = []
-        for k in FrameworkCallbacks.kinds(named: name, labels: labels) {
+        // `Int.max`, `UInt32.max`: a static member of a scalar type runs no source comparison or iterator.
+        let scalar =
+            qualifier.map { Self.scalarOwners.contains($0) && !facts.typeNames.contains($0) } ?? false
+        for k in FrameworkCallbacks.kinds(named: name, labels: labels)
+        where !(scalar && [.equality, .ordering, .hashing, .iteration].contains(k)) {
             for n in narrowed(callbackTargets(k, from: f), kind: k, decodes: decodes)
             where seen.insert(n.id).inserted { out.append(n) }
         }
@@ -151,7 +156,9 @@ extension Solver {
         var seen: Set<Int> = []
         var out: [FuncInfo] = []
         for k in FrameworkCallbacks.kinds(named: name, labels: labels)
-        where (inStandard || k == .encoding || k == .decoding) && indexTriggers(k, name: name, owner: owner) {
+        where (inStandard || k == .encoding || k == .decoding)
+            && indexTriggers(k, name: name, owner: owner, qualified: qn)
+        {
             for n in narrowed(callbackTargets(k, from: f), kind: k, decodes: decodes)
             where seen.insert(n.id).inserted { out.append(n) }
         }
@@ -184,8 +191,25 @@ extension Solver {
 extension Solver {
     /// The index shows which iterator a `for` loop uses, so only the standard library's generic `Sequence`
     /// algorithms (a source sequence's own `map`, `filter` are the Sequence extension methods) need the union.
-    fileprivate func indexTriggers(_ k: CallbackKind, name: String, owner: String) -> Bool {
-        guard k == .iteration else { return true }
-        return owner == "Sequence" && name != "makeIterator"
+    fileprivate func indexTriggers(
+        _ k: CallbackKind, name: String, owner: String, qualified qn: QualifiedName
+    ) -> Bool {
+        switch k {
+        case .iteration: return owner == "Sequence" && name != "makeIterator"
+        case .equality, .ordering, .hashing:
+            if qn.comparesMetatypes { return false }
+            if Self.scalarOwners.contains(qn.components.dropFirst().first ?? "") { return false }
+            return name != "subscript" || owner == "Dictionary"
+        default: return true
+        }
     }
+
+    /// Concrete standard-library types whose `==`, `<`, `hash(into:)` and algorithms compare their own scalars:
+    /// no source implementation runs. Containers and protocols (`Array.==`, `Equatable.!=`) are not listed, they
+    /// compare elements of any type.
+    static let scalarOwners: Set<String> = [
+        "Int", "Int8", "Int16", "Int32", "Int64", "UInt", "UInt8", "UInt16", "UInt32", "UInt64", "Double",
+        "Float", "Float16", "Float80", "Bool", "Character", "String", "Substring", "Unicode", "StaticString",
+        "Date", "UUID", "URL", "Decimal", "Duration",
+    ]
 }

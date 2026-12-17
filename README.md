@@ -415,7 +415,7 @@ See [`docs/index-store.md`](docs/index-store.md) for the details, the cost and t
 - `docs/coverage.md` lists every Swift construct a real-world codebase uses with its status (`covered`, `covered-io`, `gap`).
 - Dependencies: code the build did not compile (another platform, an inactive `#if` branch) is read by name inside
   its own package; a callback from a project call into a dependency type's implementation is not seen (see
-  "Dependencies").
+  "Dependencies"). Scalar comparisons, metatype `==` and `Int.max` trigger no callback union.
 - Index mode: closed-world dispatch (only implementations in the analysed files are known; a
   conformance in another module is not); members the compiler synthesises for a source type
   (`rawValue`, `allCases`, memberwise and Codable members) are pure; local functions have no index

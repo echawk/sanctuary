@@ -104,6 +104,16 @@ Fixture names are `Coverage<Name>.swift` unless stated. Mutation: `corpus` is `C
 - A callback into source is the union of every implementation of the protocol requirement, filtered by
   declared conformance. Neither mode knows the element type of `sorted()` or the type behind `"\(x)"`.
   With dependencies analysed the union is per package: a call from package P reaches the implementations in P only.
+- A callback is not triggered by a call that cannot run a source implementation: `==`, `<`, `hash(into:)`
+  and the algorithm names on a scalar type of the standard library or Foundation (`Swift.Int.==`, `String.<`,
+  `Int.max`), `Swift.==` on two metatypes (`T.self == Int.self`), and a subscript that is not `Dictionary`'s key
+  lookup (`Array.subscript`). Containers and protocols (`Array.==`, `Equatable.!=`, `Dictionary.subscript`) keep
+  the union, because they compare elements of any type. What stays imprecise: a `Dictionary` or `Set` of a type
+  the index does not name, `Sequence.lazy`, `zip` and `allSatisfy` over any sequence, and conformances found by
+  the simple name of a nested type (`Storage`, `Iterator`), so a package's many `Iterator.next()` count as one
+  type.
+- A node of a `#if` branch the build did not compile (`twins`) is reached only from a call that resolved to a node
+  of the same file; a node of the same qualified name in another file or package is another function.
 - Default argument expressions are charged to the callee, so every call carries their effects even when
   the caller passes the argument.
 - `callAsFunction` on a value of unknown type is `[clock, io]` syntactically (every implementation by
