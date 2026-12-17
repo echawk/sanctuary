@@ -174,6 +174,9 @@ func loadInputs(_ options: Options) throws -> (Config, [SourceInput]) {
         config = try Config.load(path: ".sanctuary.yml")
     }
     if let level = options.strictEffects { config.strictEffects = level }
+    // `annotate --only`: the files to edit are the files whose declarations need an annotation, whatever
+    // `require_annotations` says (that config describes what `check` enforces, not what may be annotated).
+    config.requireAnnotations += options.only
     let files = try FileWalker.swiftFiles(under: options.paths, ignore: config.ignore)
     let inputs = files.map { f -> SourceInput in
         guard let text = try? String(contentsOfFile: f, encoding: .utf8) else {
