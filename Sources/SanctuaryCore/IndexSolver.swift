@@ -29,6 +29,24 @@ struct IndexState {
     var synthesized: Set<String> = []
     /// Qualified names of source symbols an `assume:` entry may be keyed by (AssumeSymbols.swift).
     var sourceNames: [String: QualifiedName] = [:]
+    /// Stored closure properties (StoredClosures.swift): the value nodes, by the source region that holds them,
+    /// and what each property called as a function may hold (nil nodes: unknown).
+    var closureRegions: [String: [(region: SourceRegion, node: FuncInfo)]] = [:]
+    var closureNodes: [FuncInfo] = []
+    var storedClosure: [String: StoredResult] = [:]
+    var storedDecl: [String: StoredProp] = [:]
+    var refsByUSR: [String: [(key: LocKey, occ: IndexOcc)]] = [:]
+    var constructorRefs: [(key: LocKey, occ: IndexOcc)] = []
+    var paramAt: [LocKey: (node: FuncInfo, index: Int)] = [:]
+    var implementations: Set<String> = []
+    var nodeUSRs: [Int: [String]] = [:]
+    var callSiteAt: [LocKey: (site: CallSite, node: FuncInfo)]?
+    var callsByFile: [String: [(site: CallSite, node: FuncInfo)]]?
+    var identsByFile: [String: [(name: String, loc: SourceLoc, node: FuncInfo)]]?
+}
+
+struct StoredResult {
+    var nodes: [FuncInfo]?
 }
 
 /// What a resolved external callee is: unknown, or where its `.unknown` comes from, and its USR.
@@ -67,6 +85,7 @@ extension Solver {
         nameExternalSymbols(ix, keys)
         nameSourceSymbols(ix)
         applyAssumptions(ix)
+        prepareStoredClosures(ix)
         for key in keys {
             let occs = ix.occurrences[key] ?? []
             let hasStorageUse = occs.contains { $0.isStorage && !$0.roles.isDisjoint(with: [.read, .write]) }
@@ -93,7 +112,7 @@ extension Solver {
     }
 
     /// The declaration an occurrence sits in, as the index records it.
-    private func container(of o: IndexOcc) -> String? {
+    func container(of o: IndexOcc) -> String? {
         let rel =
             o.relations.first { $0.roles.contains(.calledBy) }
             ?? o.relations.first { $0.roles.contains(.containedBy) }
@@ -179,6 +198,7 @@ extension Solver {
         case .setter: return o.subKind == .accessorSetter
         case .observer: return o.subKind == .swiftAccessorWillSet || o.subKind == .swiftAccessorDidSet
         case .propertyInit: return o.isStorageLike
+        case .closureValue: return false
         }
     }
 
@@ -347,7 +367,7 @@ extension Solver {
             let valueCall =
                 occs.isEmpty
                 || occs.contains { ($0.kind == .parameter || $0.isStorageLike) && $0.roles.contains(.read) }
-            guard valueCall, !assumeStoredClosureCall(site, occs, owner: owner) else { continue }
+            guard valueCall, !knownStoredClosureCall(site, occs, owner: owner) else { continue }
             countUnknown(site.display, in: owner)
             addIntrinsic(owner, "unknown", Witness(site: site, via: nil, leaf: site.display, unknown: true))
         }

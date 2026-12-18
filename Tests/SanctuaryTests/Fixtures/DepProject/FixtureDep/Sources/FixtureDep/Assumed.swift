@@ -6,12 +6,14 @@ import Foundation
 public func depEffectful() -> Date { Date() }
 
 public struct Allocator {
-    public let reallocate: (Int) -> Int
+    // A public `var` can be set from anywhere, so a call of it stays unknown (a `let` set by one visible
+    // initialiser is inferred, see StoredClosureTests).
+    public var reallocate: (Int) -> Int
     public init(reallocate: @escaping (Int) -> Int) { self.reallocate = reallocate }
     public func grow(_ n: Int) -> Int { reallocate(n) }
 }
 
-nonisolated(unsafe) public let globalHook: (Int) -> Int = { $0 + 1 }
+nonisolated(unsafe) public var globalHook: (Int) -> Int = { $0 + 1 }
 
 public func callsGlobalHook() -> Int { globalHook(1) }
 

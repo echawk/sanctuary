@@ -54,6 +54,8 @@ struct CallSite {
     var implicitMember = false
     /// `decode(T.self)` and `decodeIfPresent(T.self)`: the type decoded, when the argument spells it.
     var decodes: String?
+    /// The argument expressions, parallel to `labels`; empty for a reference.
+    var args: [ValueExpr] = []
     var isReference: Bool { labels == nil }
 }
 
@@ -61,12 +63,49 @@ struct ParamInfo {
     var label: String
     var hasDefault: Bool
     var variadic: Bool
+    /// The default value, as written.
+    var defaultValue: ValueExpr?
+    /// Where the parameter's internal name is declared: the index records the parameter there.
+    var nameLoc: SourceLoc?
+}
+
+/// An expression that produces a function value, as written: an assigned value, an argument or a default.
+struct ValueExpr {
+    enum Kind {
+        case closure, nilLiteral
+        /// A bare name or a member reference: a function, a parameter or a variable; the index says which.
+        case name
+        case other
+    }
+    var kind: Kind
+    var region: SourceRegion
+    /// The name token, which is where the index records the symbol.
+    var nameLoc: SourceLoc?
+}
+
+/// A stored property: what the checker needs to see every value its closure may hold (StoredClosures.swift).
+struct StoredProp {
+    var name: String
+    var nameLoc: SourceLoc
+    var typePath: String
+    var inStruct: Bool
+    var isLet: Bool
+    var isStatic: Bool
+    /// Stored, with no accessors, wrapper or `lazy`.
+    var plain: Bool
+    /// Writes are confined to the file: `private`, `fileprivate`, or a setter that is.
+    var writesInFile: Bool
+    var optionalType: Bool
+    var initializer: ValueExpr?
 }
 
 enum FuncKind {
     case function, initializer, requirement
     /// Accessors, stored-property initialisers and `deinit` are call-graph nodes too.
     case getter, setter, observer, propertyInit, deinitializer
+    /// A closure or function value that a stored property may hold (StoredClosures.swift): no body of its own,
+    /// it takes the effects of the sites written inside it.
+    case closureValue
 
     var isAccessor: Bool { self == .getter || self == .setter || self == .observer || self == .propertyInit }
 }
@@ -123,6 +162,9 @@ final class FuncInfo {
     var localTypes: Set<String> = []
     /// Local `let` bindings of a reference to a function (`let f = Date.init`): the callee name, qualifier.
     var localFuncRefs: [String: (name: String, qualifier: String?)] = [:]
+    /// An initialiser declared `public`, `open` or `package` in a type that is: callers outside the analysed
+    /// sources may exist.
+    var isOpenInit = false
 
     init(
         id: Int, name: String, typeName: String?, kind: FuncKind, params: [ParamInfo],
@@ -146,6 +188,7 @@ final class FuncInfo {
         case .getter, .setter, .observer:
             return base + (name == "subscript" ? sig : "") + " { \(accessorName ?? "get") }"
         case .propertyInit: return base + " { init }"
+        case .closureValue: return name
         case .deinitializer: return base
         default: return base + sig
         }
@@ -201,6 +244,12 @@ struct ProgramFacts {
     var builderTypes: Set<String> = []
     /// Stored properties with attributes that may name a property wrapper: owner type, property name, attributes.
     var wrappedProps: [WrappedProp] = []
+    /// Stored properties declared in types, in source order.
+    var storedProps: [StoredProp] = []
+    /// The value of each `lhs = rhs` assignment, by the position of the name written on the left.
+    var assignments: [LocKey: ValueExpr] = [:]
+    /// Structs (`file#TypePath`) that declare an initialiser in their body: they have no memberwise one.
+    var structsWithInit: Set<String> = []
 }
 
 /// A span of a source file, 1-based lines and UTF-8 columns.

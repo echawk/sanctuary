@@ -43,7 +43,7 @@ final class Store {
     let validator: (Int) -> Bool
     init(validator: @escaping (Int) -> Bool) { self.validator = validator }  // expect: pure
     func run() -> Int { handler() }  // expect: unknown
-    func check(_ n: Int) -> Bool { validator(n) }  // expect: unknown
+    func check(_ n: Int) -> Bool { validator(n) }  // expect[index]: pure; expect[syntactic]: unknown
 }
 func escapes(_ body: @escaping () -> Int) -> Store {  // expect: pure
     let s = Store { _ in true }

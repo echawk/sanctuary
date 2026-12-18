@@ -60,9 +60,9 @@ Fixture names are `Coverage<Name>.swift` unless stated. Mutation: `corpus` is `C
 | property observers `willSet`, `didSet` | none | 0 | n/a (covered anyway) | Wrappers, corpus |
 | `deinit` | — | 1 | covered | Declarations |
 | `weak`, `unowned`, `lazy var` | — | 11 | covered (not an effect) | Declarations |
-| stored closure properties | — | 256 | covered-unknown (call of a stored closure is an unknown callee) | Closures |
+| stored closure properties | — | 256 | covered-unknown in syntactic mode; index mode resolves a `let` or `private` `var` whose every value is visible (closure literals, function references, `nil`, initialiser parameters whose callers are all visible), else unknown | Closures, StoredClosureTests |
 | closure parameters, `@escaping`, `@Sendable` | — | 140 | covered (effects of the argument, Koka style) | Closures |
-| closure parameter that is stored or escapes | — | few | covered-unknown (stored closure) | Closures |
+| closure parameter that is stored or escapes | — | few | covered when it reaches a stored closure property that resolves (an initialiser parameter), else covered-unknown | Closures, StoredClosureTests |
 | function references as arguments (`g(f)`) | — | 680 | covered | Closures |
 | function-type typealiases | — | 8 | covered | Closures |
 | local types, local functions | — | 37 | covered (their bodies count in the enclosing declaration) | Declarations, corpus |

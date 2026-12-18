@@ -13,6 +13,10 @@ final class Collector: SyntaxVisitor {
     var pathStack: [String] = []
     var funcStack: [FuncInfo] = []
     var protocolStack: [Bool] = []
+    /// Parallel to `typeStack`: declared as a struct, as an extension, and `public`, `open` or `package`.
+    var structStack: [Bool] = []
+    var extensionStack: [Bool] = []
+    var openStack: [Bool] = []
     /// Per property or subscript declaration: its accessor owner, and whether a node was pushed for it.
     var scopes: [(owner: Owner?, pushed: Bool)] = []
     private var accessorPushed: [Bool] = []
@@ -45,12 +49,17 @@ final class Collector: SyntaxVisitor {
 
     private func enter(
         name: String, inheritance: InheritanceClauseSyntax?, isProtocol: Bool = false, declares: Bool = true,
-        writtenPath: String? = nil
+        writtenPath: String? = nil, modifiers: DeclModifierListSyntax = [], isStruct: Bool = false,
+        isExtension: Bool = false
     ) {
         let typePath = writtenPath ?? (pathStack.last.map { $0 + "." + name } ?? name)
         typeStack.append(name)
         pathStack.append(typePath)
         protocolStack.append(isProtocol)
+        structStack.append(isStruct)
+        extensionStack.append(isExtension)
+        let open = modifiers.contains { ["public", "open", "package"].contains($0.name.text) }
+        openStack.append(open && (isExtension || openStack.last ?? true))
         if declares { funcStack.last?.localTypes.insert(name) }
         if declares { facts.typeNames.insert(name) }
         for t in inheritance?.inheritedTypes ?? [] {
@@ -62,28 +71,31 @@ final class Collector: SyntaxVisitor {
         typeStack.removeLast()
         pathStack.removeLast()
         protocolStack.removeLast()
+        structStack.removeLast()
+        extensionStack.removeLast()
+        openStack.removeLast()
     }
 
     override func visit(_ n: StructDeclSyntax) -> SyntaxVisitorContinueKind {
-        enter(name: n.name.text, inheritance: n.inheritanceClause)
+        enter(name: n.name.text, inheritance: n.inheritanceClause, modifiers: n.modifiers, isStruct: true)
         noteTypeAttributes(n.name.text, n.attributes)
         return .visitChildren
     }
     override func visitPost(_ n: StructDeclSyntax) { leave() }
     override func visit(_ n: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
-        enter(name: n.name.text, inheritance: n.inheritanceClause)
+        enter(name: n.name.text, inheritance: n.inheritanceClause, modifiers: n.modifiers)
         noteTypeAttributes(n.name.text, n.attributes)
         return .visitChildren
     }
     override func visitPost(_ n: ClassDeclSyntax) { leave() }
     override func visit(_ n: ActorDeclSyntax) -> SyntaxVisitorContinueKind {
-        enter(name: n.name.text, inheritance: n.inheritanceClause)
+        enter(name: n.name.text, inheritance: n.inheritanceClause, modifiers: n.modifiers)
         noteTypeAttributes(n.name.text, n.attributes)
         return .visitChildren
     }
     override func visitPost(_ n: ActorDeclSyntax) { leave() }
     override func visit(_ n: EnumDeclSyntax) -> SyntaxVisitorContinueKind {
-        enter(name: n.name.text, inheritance: n.inheritanceClause)
+        enter(name: n.name.text, inheritance: n.inheritanceClause, modifiers: n.modifiers)
         noteTypeAttributes(n.name.text, n.attributes)
         return .visitChildren
     }
@@ -96,14 +108,16 @@ final class Collector: SyntaxVisitor {
                 facts.publicProtocols.insert(n.name.text)
             }
         }
-        enter(name: n.name.text, inheritance: n.inheritanceClause, isProtocol: true)
+        enter(
+            name: n.name.text, inheritance: n.inheritanceClause, isProtocol: true, modifiers: n.modifiers)
         return .visitChildren
     }
     override func visitPost(_ n: ProtocolDeclSyntax) { leave() }
     override func visit(_ n: ExtensionDeclSyntax) -> SyntaxVisitorContinueKind {
         enter(
             name: Syntactic.simpleName(n.extendedType), inheritance: n.inheritanceClause, declares: false,
-            writtenPath: pathStack.isEmpty ? Syntactic.typePath(n.extendedType) : nil)
+            writtenPath: pathStack.isEmpty ? Syntactic.typePath(n.extendedType) : nil, modifiers: n.modifiers,
+            isExtension: true)
         return .visitChildren
     }
     override func visitPost(_ n: ExtensionDeclSyntax) { leave() }
@@ -155,7 +169,7 @@ final class Collector: SyntaxVisitor {
         begin(
             NodeSpec(
                 name: n.name.text, kind: .function, loc: loc(n.name), hasBody: n.body != nil,
-                params: Syntactic.paramInfos(clause, unlabeled: Syntactic.isOperatorName(n.name.text)),
+                params: richParams(clause, unlabeled: Syntactic.isOperatorName(n.name.text)),
                 paramNames: Syntactic.paramNames(clause), attrs: [n.attributes],
                 closureParams: Syntactic.closureParams(clause).0,
                 aliasParams: Syntactic.closureParams(clause).1,
@@ -170,10 +184,11 @@ final class Collector: SyntaxVisitor {
         begin(
             NodeSpec(
                 name: "init", kind: .initializer, loc: loc(n.initKeyword), hasBody: n.body != nil,
-                params: Syntactic.paramInfos(clause), paramNames: Syntactic.paramNames(clause),
+                params: richParams(clause), paramNames: Syntactic.paramNames(clause),
                 attrs: [n.attributes], closureParams: Syntactic.closureParams(clause).0,
                 aliasParams: Syntactic.closureParams(clause).1,
                 paramBuilders: Syntactic.builderParams(clause)))
+        noteInitializerAccess(n)
         return .visitChildren
     }
     override func visitPost(_ n: InitializerDeclSyntax) { funcStack.removeLast() }
@@ -203,6 +218,8 @@ final class Collector: SyntaxVisitor {
                 WrappedProp(
                     owner: typeStack.last, name: id.identifier.text, attributes: wrappers, loc: loc(id)))
         }
+        noteStoredProperty(
+            n, id: id, decl: decl, wrapped: wrappers.contains { !Self.plainAttributes.contains($0) })
         let mods = decl.modifiers.map(\.name.text)
         let global = mods.contains("static") || mods.contains("class") || typeStack.isEmpty
         let owner = Owner(
@@ -272,7 +289,7 @@ final class Collector: SyntaxVisitor {
         return .visitChildren
     }
 
-    private static func isStored(_ block: AccessorBlockSyntax?) -> Bool {
+    static func isStored(_ block: AccessorBlockSyntax?) -> Bool {
         guard let block else { return true }
         switch block.accessors {
         case .getter: return false
@@ -315,6 +332,7 @@ final class Collector: SyntaxVisitor {
         for (i, e) in items.enumerated() where i > 0 {
             if e.is(AssignmentExprSyntax.self) {
                 writes[items[i - 1].id] = .write
+                noteAssignment(target: items[i - 1], items: items, at: i)
             } else if let b = e.as(BinaryOperatorExprSyntax.self),
                 Syntactic.compoundAssignments.contains(b.operator.text)
             {

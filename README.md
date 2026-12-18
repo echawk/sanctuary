@@ -167,7 +167,7 @@ depends on what the symbol is:
 |---|---|---|
 | a C or Objective-C function, or an index-resolved call of a symbol without source (`Darwin.SIG_IGN`) | `CGMP.__gmpz_add`, a USR, `CGMP.__gmpz_*` | the call performs the listed effects |
 | a Swift function or initialiser of a dependency package (needs `--dependencies`) | `Module.Type.member(label:)` or `Module.function(label:)`, shortened as above | replaces inference: callers see exactly the listed effects, as if the function were annotated; its body is not judged. The entry is in the trust report and a violation through it gets the `via assumption` note |
-| a stored closure called as a function: a property (`allocator.reallocate(...)`), a global (`sysMalloc(...)`) or a static (`LoggingSystem.factory(...)`) | the property, never the call: `ByteBufferAllocator.reallocate`, `NIOCore.sysMalloc`, `Logging.LoggingSystem.factory` | calling it performs the listed effects. Without an entry a stored closure is an unknown callee, because its value is set elsewhere |
+| a stored closure called as a function: a property (`allocator.reallocate(...)`), a global (`sysMalloc(...)`) or a static (`LoggingSystem.factory(...)`) | the property, never the call: `ByteBufferAllocator.reallocate`, `NIOCore.sysMalloc`, `Logging.LoggingSystem.factory` | calling it performs the listed effects. Without an entry a stored closure is an unknown callee, unless every value it can hold is visible (see "Stored closure properties") |
 | a protocol requirement, of the project, of a dependency or of the standard library | `Module.Protocol.requirement(label:)`, e.g. `FixtureDep.Record.loadRecord()`, `Sequence.withContiguousStorageIfAvailable` | the bound, as if the requirement were annotated: a call through it has exactly the listed effects, and the project's conformances are checked against it (a conformance with more effects is a violation, `required by assumed '<key>'`) |
 | a call the build did not compile (in a `#if` branch the active configuration skips) or a file outside the index | `.member`, e.g. `.withContiguousStorageIfAvailable` | such a call is read by name; the receiver's type is unknown, so only the member overlay (any receiver) can match. A qualified key does not |
 
@@ -378,8 +378,34 @@ where they are written. Calling a value whose origin is known adds nothing, beca
 counted where it was made. Known origin means a function-typed parameter (also through a typealias), a
 local `let` bound to a closure literal or key path, and a local `let` bound to a function reference that
 resolves to a source function or a catalog entry. So a caller sees the effects of `g` plus the effects of
-its argument (effect polymorphism, Koka style). A stored closure, a local bound to an opaque expression,
-and a non-function-typed parameter called as a function stay unknown (`.unknown`).
+its argument (effect polymorphism, Koka style). A local bound to an opaque expression, and a non-function-typed
+parameter called as a function stay unknown (`.unknown`).
+
+### Stored closure properties (index mode)
+
+A call through a stored closure property (`config.clock()`) is `.unknown`, because the value is set elsewhere.
+It is resolved to the union of the effects of every value the property can hold, when the analysed sources show
+all of them:
+
+- The property is a stored `let`, or a `private` or `fileprivate` `var` (or `private(set)`), with no accessor,
+  property wrapper or `lazy`. A public or internal `var` can be written from anywhere, so it stays `.unknown`.
+- Every value is a closure literal, a function reference (`Date.init`, `self.record`), `nil`, or a parameter of an
+  initialiser. The values are the initial value, every assignment (the index lists each write, and each must be a
+  plain `x = value`; `+=`, `inout`, key paths, `x = a ?? b` and a copy from another property are not), and, for a
+  struct that declares no initialiser of its own, the memberwise initialiser's argument at every call.
+- An initialiser parameter takes the union of its argument at every call site of the initialiser (or its default
+  value). A call site that passes another initialiser's parameter is followed. All call sites must be visible: an
+  initialiser declared `public`, `open` or `package` in the project can be called from outside, so it stays
+  `.unknown`; one in a dependency is visible when `--dependencies all` analyses every package. An initialiser that
+  implements a protocol requirement, or is used as a value (`map(Hook.init)`), stays `.unknown`.
+- A closure that calls or passes on a closure parameter or local closure of its enclosing function, or calls a local
+  function, stays `.unknown`: those effects are charged where the parameter was written, not where the closure is.
+
+The effects are those of the sites written inside each value's source, so a closure that runs `Date()` gives the
+call `.clock` where it is called, not only where it was written. `sanctuary why` shows the call, then
+`closure written at <file>:<line>:<column>`, then the effect inside it. Syntactic mode keeps the stored closure
+`.unknown`. The rules rely on the analysed sources being the whole module: a writer in a file that was not
+analysed is not seen.
 
 ## Async code
 
@@ -510,8 +536,9 @@ See [`docs/index-store.md`](docs/index-store.md) for the details, the cost and t
 
 ## Known limits
 
-- Both modes: closures are attributed to the enclosing function; a stored closure, a closure read from a
-  property and any function value of unknown origin called as `f()` are `.unknown` (a closure parameter, a
+- Both modes: closures are attributed to the enclosing function; a closure read from a property and any function
+  value of unknown origin called as `f()` are `.unknown`; a stored closure property is `.unknown` in syntactic mode
+  and, in index mode, unless every value it can hold is visible (see "Stored closure properties") (a closure parameter, a
   local bound to a closure or function reference, and a `callAsFunction` receiver are not: see
   "Closure values"). A framework callback into a user conformance is the union of the source
   implementations, filtered by conformance (see `docs/coverage.md`). Multiple violations of one effect in a

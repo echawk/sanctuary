@@ -161,10 +161,12 @@ final class Solver {
         if targets.isEmpty { return }
         let builders = targets.flatMap { builderMethods(forCallTo: $0) }
         edges[f.id, default: []].append((site, targets + builders))
+        mirrorEdge(f, site, targets + builders)
     }
 
     func addIntrinsic(_ f: FuncInfo, _ effect: EffectName, _ w: Witness) {
         intrinsic[f.id, default: []].append((effect, w))
+        mirrorIntrinsic(f, effect, w)
     }
 
     func countUnknown(_ display: String, in f: FuncInfo) {
@@ -244,7 +246,8 @@ final class Solver {
 
     /// Jacobi rounds, so the first witness found is a shortest path.
     private func solve() {
-        for f in facts.funcs {
+        let all = facts.funcs + indexState.closureNodes
+        for f in all {
             for (name, w) in intrinsic[f.id] ?? [] {
                 let e = containsUnsafe(of: f) && name == "unsafe" ? Solver.containedUnsafe : name
                 if eff[f.id, default: []].insert(e).inserted { wit[f.id, default: [:]][e] = w }
@@ -254,7 +257,7 @@ final class Solver {
         while changed {
             changed = false
             let snapshot = eff
-            for f in facts.funcs { changed = propagate(into: f, from: snapshot) || changed }
+            for f in all { changed = propagate(into: f, from: snapshot) || changed }
         }
     }
 
@@ -405,7 +408,7 @@ final class Solver {
         switch f.kind {
         case .function: return f.parent == nil
         case .initializer, .deinitializer, .getter, .setter, .observer: return true
-        case .requirement, .propertyInit: return false
+        case .requirement, .propertyInit, .closureValue: return false
         }
     }
 

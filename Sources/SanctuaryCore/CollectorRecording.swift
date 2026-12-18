@@ -109,7 +109,7 @@ extension Collector {
             f.calls.append(
                 CallSite(
                     loc: here, kind: .bare, qualifier: nil, name: d.baseName.text, labels: labels,
-                    display: d.baseName.text + sig, nameLoc: loc(d)))
+                    display: d.baseName.text + sig, nameLoc: loc(d), args: callArgs(n)))
         } else if let m = callee.as(MemberAccessExprSyntax.self) {
             let q = Syntactic.qualifierName(m.base)
             let name = m.declName.baseName.text
@@ -117,7 +117,8 @@ extension Collector {
                 CallSite(
                     loc: here, kind: .member, qualifier: q, name: name, labels: labels,
                     display: (q.map { "\($0).\(name)" } ?? ".\(name)") + sig, nameLoc: loc(m.declName),
-                    implicitMember: m.base == nil, decodes: Syntactic.decodedType(n, name: name)))
+                    implicitMember: m.base == nil, decodes: Syntactic.decodedType(n, name: name),
+                    args: callArgs(n)))
         } else if callee.is(ArrayExprSyntax.self) || callee.is(DictionaryExprSyntax.self)
             || callee.is(ClosureExprSyntax.self)
         {
