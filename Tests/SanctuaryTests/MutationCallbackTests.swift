@@ -57,7 +57,7 @@ private func callbackJobs(_ marked: [Marked], _ tree: SourceFileSyntax, _ mode: 
         }
     }
     // Every index mutant costs a swiftc run: sample every third, as `MutationTests` does.
-    if mode == .index, ProcessInfo.processInfo.environment["SANCTUARY_MUTATION"] != "full" {
+    if !fullMutation {
         jobs = jobs.enumerated().filter { $0.offset % 3 == 0 }.map(\.element)
     }
     return jobs

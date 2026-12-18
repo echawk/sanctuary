@@ -253,6 +253,13 @@ private func makeJobs(_ tree: SourceFileSyntax, original: Report, mutants: [Muta
     return jobs
 }
 
+/// The full mutant set runs when `SANCTUARY_FULL_MUTATION=1` (or the older `SANCTUARY_MUTATION=full`) is set; it is the
+/// merge-time requirement. Otherwise every third mutant runs, in both modes.
+let fullMutation: Bool = {
+    let env = ProcessInfo.processInfo.environment
+    return env["SANCTUARY_FULL_MUTATION"] == "1" || env["SANCTUARY_MUTATION"] == "full"
+}()
+
 func runMutations(on source: String, mutants: [Mutant], mode: AnalysisMode = .syntactic) -> MutationOutcome {
     guard let original = mode.analyze([source])[0] else {
         var outcome = MutationOutcome()
@@ -260,9 +267,9 @@ func runMutations(on source: String, mutants: [Mutant], mode: AnalysisMode = .sy
         return outcome
     }
     var jobs = makeJobs(Parser.parse(source: source), original: original, mutants: mutants)
-    // Every mutant costs a swiftc run, so the default gate checks every third one (kinds cycle with a
-    // period of 5 and 2, so all stay covered). SANCTUARY_MUTATION=full runs all of them.
-    if mode == .index, ProcessInfo.processInfo.environment["SANCTUARY_MUTATION"] != "full" {
+    // Every mutant costs an analysis (a swiftc run in index mode), so the default gate checks every third
+    // (kinds cycle with a period of 5 and 2, so all stay covered). SANCTUARY_FULL_MUTATION=1 runs all of them.
+    if !fullMutation {
         jobs = jobs.enumerated().filter { $0.offset % 3 == 0 }.map(\.element)
     }
     var outcome = MutationOutcome()
