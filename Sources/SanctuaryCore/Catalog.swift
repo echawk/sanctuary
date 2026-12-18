@@ -63,6 +63,8 @@ public enum Catalog {
         for t in pureTypes { d["\(t).init"] = [] }
         for b in pureBare { d[b] = [] }
         for m in pureMembers { d[".\(m)"] = [] }
+        for t in swiftUIViews { d["\(t).init"] = [] }
+        for m in swiftUIModifiers { d[".\(m)"] = [] }
 
         // The standard library is pure except for the entries below (printing, randomness, clocks,
         // process state and unsafe memory); effectful members match first.
@@ -359,7 +361,8 @@ extension Catalog {
 extension Catalog {
     /// Built-in entries keyed by qualified name, each with the reason it is trusted. They are merged into
     /// `entries` and listed by `sanctuary check --json` next to the project's own catalog.
-    public static let documented: [Config.CatalogEntry] = documentedCore + libcDocumented + foundationDecimal
+    public static let documented: [Config.CatalogEntry] =
+        documentedCore + libcDocumented + foundationDecimal + swiftUIDocumented
 
     private static let documentedCore: [Config.CatalogEntry] = [
         .init(

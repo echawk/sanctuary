@@ -431,6 +431,17 @@ unseen callers. The index records no reference to a function-typed parameter ass
 so that flow stays `.unknown` too. `sanctuary why` shows the call, then each `closure written at ...` node it reaches.
 Decision 22 in [docs/design.md](docs/design.md).
 
+### SwiftUI (catalog)
+
+SwiftUI is not assumed pure as a whole. `CatalogSwiftUI.swift` ships a catalog checked against one SDK
+(`Catalog.swiftUISDK`, shown in each entry's reason in the trust report): constructing a listed view or value
+(`Text`, `VStack`, `Button`, `Binding`, ...) and applying a listed modifier (`font`, `padding`, `onAppear`, `task`, ...)
+is pure, and `State`, `Binding`, `Bindable`, `Environment` and `FocusState` are local view state. Every other
+SwiftUI symbol (`onHover`, `DismissAction`, a view or modifier added later) stays `.unknown`, so a missing entry shows
+up in the unknown list. An action closure (`Button` action, `.onAppear`, `.task`, `.onChange`) is charged where it
+is written, to the enclosing function like every closure, so `body` reports what its handlers do; a separate
+actions summary is not built yet. Decision 23 in [docs/design.md](docs/design.md).
+
 ## Async code
 
 Concurrency adds no effects of its own. The rules, which both modes follow:
@@ -501,8 +512,10 @@ are fanned out again, and the conformances are not checked against the bound.
 `Tests/SanctuaryTests/Fixtures/MutationCorpus.swift` gets an effectful statement (`Date()`,
 `print`, a global write, a closure, a local getter) inserted at every position of its body and
 of each nested block, and the checker must report it; pure insertions must add no error. The suite
-runs in both modes. The index mode compiles every mutant with `swiftc -index-store-path`, so it
-checks every third mutant by default; `SANCTUARY_MUTATION=full swift test` runs all of them.
+runs in both modes. Every mutant costs an analysis, and in index mode a `swiftc -index-store-path` run, so
+both modes check every third mutant by default (the default `swift test` stays under about 8 minutes).
+`SANCTUARY_FULL_MUTATION=1 swift test` (or the older `SANCTUARY_MUTATION=full`) runs all of them: that is the
+merge-time requirement, with 0 misses and 0 false positives.
 Index-store tests skip, not fail, when `libIndexStore.dylib` or `swiftc` is missing. The suite
 proves the plumbing against the checker's own design; name resolution is covered by the
 `UnsoundnessProbes` and `IndexModeTests`.

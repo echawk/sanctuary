@@ -25,7 +25,7 @@ Fixture names are `Coverage<Name>.swift` unless stated. Mutation: `corpus` is `C
 | `@MainActor`, `nonisolated`, actors | — | 119 | covered (isolation is not an effect) | Declarations, Async (not a Coverage fixture) |
 | `@TaskLocal` | none | 0 | n/a (covered anyway) | Wrappers |
 | `@resultBuilder` definition and use | none | 0 | n/a (covered anyway) | Builders, corpus |
-| SwiftUI `ViewBuilder` bodies | — | ~600 | covered-unknown (framework unknown) | SwiftUI |
+| SwiftUI `ViewBuilder` bodies | — | ~600 | covered for catalogued views and modifiers (pure); any other SwiftUI symbol is covered-unknown; no separate actions summary yet (decision 23) | SwiftUI, SwiftUICatalogTests |
 | `#if`, `#elseif`, `#else`, `canImport`, `os()` | — | 55 | covered (inactive branch read syntactically) | Conditional |
 | `#file`, `#line`, `#function`, `#Preview` | — | 8 | covered | Literals |
 | `@Test`, `#expect`, `#Predicate` | Tests only (not analysed), none | 0 | n/a | none |
@@ -129,7 +129,7 @@ Fixture names are `Coverage<Name>.swift` unless stated. Mutation: `corpus` is `C
   name, plus the unknown call).
 - `#if` branches the compiler did not build are read syntactically. Identifier references in inactive
   branches are not resolved.
-- SwiftUI bodies stay `.io`, as the framework is not in the catalog.
+- SwiftUI bodies are pure for catalogued views and modifiers; the action closures count for the enclosing function (decision 23).
 
 ## Remaining gaps
 

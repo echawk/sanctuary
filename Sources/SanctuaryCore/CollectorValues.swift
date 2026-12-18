@@ -115,6 +115,7 @@ extension Collector {
         "usableFromInline", "inlinable", "available", "objc", "nonobjc", "preconcurrency", "_spi",
         "_alwaysEmitIntoClient", "MainActor", "Sendable", "NSCopying", "IBOutlet", "IBInspectable",
         "NSManaged",
+        "ViewBuilder", "ToolbarContentBuilder", "SceneBuilder",
     ]
 
     /// `target = value`: what the left-hand name is set to. A longer sequence (`a = b ?? c`) is not a plain value.

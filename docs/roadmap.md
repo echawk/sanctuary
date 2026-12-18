@@ -54,7 +54,9 @@ Example: a connection pool's `returnConnection` closure handed through `operatio
   - a forward to an unanalysed function must stay `.unknown`.
 - `sanctuary why` shows each hop: argument, then forwarding call, then the call of the parameter.
 
-## 2. SwiftUI `ViewBuilder` bodies
+## 2. SwiftUI `ViewBuilder` bodies (partly done: see decision 23)
+
+**Done:** the catalog, with the SDK recorded, from the views and modifiers an app uses; uncatalogued symbols stay unknown; mutations in `body` and in action closures are caught. **Not done:** a separate actions summary (action effects are charged to the enclosing function), and a `.mutableState` effect.
 
 **Today.** SwiftUI is an unanalysed framework, so every view construction is an unknown callee.
 
