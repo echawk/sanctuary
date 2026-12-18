@@ -33,7 +33,7 @@ Add the package to `Package.swift` and depend on the `Sanctuary` library from ea
 ```
 
 Build the checker with `swift build -c release --product sanctuary` (macOS; index mode needs the toolchain's
-`libIndexStore`, see `docs/index-store.md`). The design decisions behind the rules are in `docs/design.md`.
+`libIndexStore`, see `docs/index-store.md`). The design decisions behind the rules are in `docs/design.md`; the planned semantics for the remaining gaps are in `docs/roadmap.md`.
 
 ## Usage
 
