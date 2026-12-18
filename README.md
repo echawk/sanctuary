@@ -398,14 +398,38 @@ all of them:
   initialiser declared `public`, `open` or `package` in the project can be called from outside, so it stays
   `.unknown`; one in a dependency is visible when `--dependencies all` analyses every package. An initialiser that
   implements a protocol requirement, or is used as a value (`map(Hook.init)`), stays `.unknown`.
-- A closure that calls or passes on a closure parameter or local closure of its enclosing function, or calls a local
-  function, stays `.unknown`: those effects are charged where the parameter was written, not where the closure is.
+- A closure that calls a closure parameter of its enclosing function takes that parameter's arguments at every call of the
+  function (see "Closure parameters that flow on" below). A closure that calls a local closure or local function, or
+  uses the parameter for more than a call, stays `.unknown`.
 
 The effects are those of the sites written inside each value's source, so a closure that runs `Date()` gives the
 call `.clock` where it is called, not only where it was written. `sanctuary why` shows the call, then
 `closure written at <file>:<line>:<column>`, then the effect inside it. Syntactic mode keeps the stored closure
 `.unknown`. The rules rely on the analysed sources being the whole module: a writer in a file that was not
 analysed is not seen.
+
+### Closure parameters that flow on (index mode)
+
+A closure parameter is an effect variable. Calling it adds nothing where it is called, because the closure passed in
+is charged where it is written, so a chain of forwarding functions (`hop3(op)` to `hop2(op)` to `run(op)`) already
+reports the effects of the closure at the outer call. Two places need the variable's value, because the effects must
+reach a call that did not write the closure:
+
+- A stored closure whose body calls a closure parameter of its enclosing function (`self.run = { op() }` in an
+  initialiser taking `op`): the stored value takes the arguments of `op` at every call of that function. A function
+  now counts like an initialiser: it must not be `public`, `open` or `package`, implement a requirement or be used as
+  a value.
+- A call of a parameter of a closure literal (`forward { conn, giveBack in giveBack(conn) }`): it takes the
+  arguments written where the receiving function calls the literal (`operation(conn, giveBack)`), followed through
+  every function that forwards `operation` on. Each of those functions must be a source function that nothing
+  overrides; the parameter may only be called or passed on as an argument.
+
+A call chain that returns to a function it started from adds nothing new, so recursion and mutual recursion end at the
+least fixpoint. Anything else is `.unknown`: a closure that is stored, captured by a local type, shadowed by a local
+binding, called through an optional (`op?()`), passed to a function the sources do not define, or whose function has
+unseen callers. The index records no reference to a function-typed parameter assigned to a property inside a method,
+so that flow stays `.unknown` too. `sanctuary why` shows the call, then each `closure written at ...` node it reaches.
+Decision 22 in [docs/design.md](docs/design.md).
 
 ## Async code
 

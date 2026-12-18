@@ -8,7 +8,11 @@ caught.
 
 Order: 1, 2, 3, 4, 7, 5, 6, 8, 9.
 
-## 1. Closures passed through ordinary functions
+## 1. Closures passed through ordinary functions (partly done: see decision 22)
+
+**Done (index mode):** closure-literal parameters, stored closures that call a parameter, forwarding hops, recursion and
+the pool shape, with `ClosureFlowTests`. **Not done:** syntactic mode; parameters stored from a method (the index omits
+the reference); `why` lists the value nodes it reaches but not a separate "argument" hop line.
 
 **Today.** A closure parameter that a function calls is effect-polymorphic at that function (Koka style). A
 closure that is forwarded to another function, or stored, loses that link, and the call becomes `.unknown`.

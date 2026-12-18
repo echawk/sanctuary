@@ -58,7 +58,20 @@ extension Collector {
     /// (or a member of an extension that is), in a type that is.
     func noteInitializerAccess(_ n: InitializerDeclSyntax) {
         guard let f = funcStack.last, f.kind == .initializer || f.kind == .requirement else { return }
-        let access = n.modifiers.filter { $0.detail == nil }.map(\.name.text)
+        noteAccess(n.modifiers, of: f)
+        if structStack.last == true, extensionStack.last == false, let p = pathStack.last {
+            facts.structsWithInit.insert("\(path)#\(p)")
+        }
+    }
+
+    /// Whether a function can be called from outside the analysed sources (same rule as an initialiser).
+    func noteFunctionAccess(_ n: FunctionDeclSyntax) {
+        guard let f = funcStack.last, f.kind == .function || f.kind == .requirement else { return }
+        noteAccess(n.modifiers, of: f)
+    }
+
+    private func noteAccess(_ modifiers: DeclModifierListSyntax, of f: FuncInfo) {
+        let access = modifiers.filter { $0.detail == nil }.map(\.name.text)
         let explicit = access.first {
             ["public", "open", "package", "internal", "fileprivate", "private"].contains($0)
         }
@@ -67,9 +80,6 @@ extension Collector {
             f.isOpenInit = ["public", "open", "package"].contains(explicit) && (openStack.last ?? true)
         } else {
             f.isOpenInit = extensionStack.last == true && inheritedOpen
-        }
-        if structStack.last == true, extensionStack.last == false, let p = pathStack.last {
-            facts.structsWithInit.insert("\(path)#\(p)")
         }
     }
 
@@ -119,5 +129,27 @@ extension Collector {
         var v = value(items[i + 1])
         if items.count != i + 2 { v.kind = .other }
         facts.assignments[LocKey(at)] = v
+    }
+}
+
+extension Collector {
+    /// A closure literal and the names it gives its parameters.
+    func noteClosureLiteral(_ n: ClosureExprSyntax) {
+        var names: [String?] = []
+        var anonymous = true
+        switch n.signature?.parameterClause {
+        case .simpleInput(let list):
+            anonymous = false
+            names = list.map { $0.name.text == "_" ? nil : $0.name.text }
+        case .parameterClause(let clause):
+            anonymous = false
+            names = clause.parameters.map {
+                let t = ($0.secondName ?? $0.firstName).text
+                return t == "_" ? nil : t
+            }
+        case nil: break
+        }
+        facts.closureLiterals.append(
+            ClosureLiteral(region: region(of: n), params: names, anonymous: anonymous))
     }
 }

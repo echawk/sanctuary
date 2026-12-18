@@ -165,6 +165,11 @@ final class FuncInfo {
     /// An initialiser declared `public`, `open` or `package` in a type that is: callers outside the analysed
     /// sources may exist.
     var isOpenInit = false
+    /// The internal names of the parameters, in order (a function, initialiser or closure).
+    var paramNames: [String] = []
+    /// Names bound by a pattern inside the body (`let op = ...`, `for op in`): a use of a parameter that one of
+    /// them shadows is not a use of the parameter.
+    var shadowing: Set<String> = []
 
     init(
         id: Int, name: String, typeName: String?, kind: FuncKind, params: [ParamInfo],
@@ -250,6 +255,8 @@ struct ProgramFacts {
     var assignments: [LocKey: ValueExpr] = [:]
     /// Structs (`file#TypePath`) that declare an initialiser in their body: they have no memberwise one.
     var structsWithInit: Set<String> = []
+    /// Every closure literal and its named parameters (ClosureFlow.swift).
+    var closureLiterals: [ClosureLiteral] = []
 }
 
 /// A span of a source file, 1-based lines and UTF-8 columns.
@@ -271,4 +278,12 @@ struct WrappedProp {
     var attributes: [String]
     /// The property name token.
     var loc: SourceLoc
+}
+
+/// A closure literal: where it is written and the names of its parameters (nil for `_`).
+struct ClosureLiteral {
+    var region: SourceRegion
+    var params: [String?]
+    /// Written with no parameter list, so `$0` names the arguments.
+    var anonymous: Bool
 }

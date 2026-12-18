@@ -60,6 +60,7 @@ Fixture names are `Coverage<Name>.swift` unless stated. Mutation: `corpus` is `C
 | property observers `willSet`, `didSet` | none | 0 | n/a (covered anyway) | Wrappers, corpus |
 | `deinit` | — | 1 | covered | Declarations |
 | `weak`, `unowned`, `lazy var` | — | 11 | covered (not an effect) | Declarations |
+| closure parameters that flow on (forwarded, called by a stored closure, or a closure literal's own parameter) | — | ~60 | covered in index mode (decision 22; `.unknown` when the flow is not fully visible) | ClosureFlowTests |
 | stored closure properties | — | 256 | covered-unknown in syntactic mode; index mode resolves a `let` or `private` `var` whose every value is visible (closure literals, function references, `nil`, initialiser parameters whose callers are all visible), else unknown | Closures, StoredClosureTests |
 | closure parameters, `@escaping`, `@Sendable` | — | 140 | covered (effects of the argument, Koka style) | Closures |
 | closure parameter that is stored or escapes | — | few | covered when it reaches a stored closure property that resolves (an initialiser parameter), else covered-unknown | Closures, StoredClosureTests |
@@ -135,6 +136,7 @@ Fixture names are `Coverage<Name>.swift` unless stated. Mutation: `corpus` is `C
 1. `@dynamicMemberLookup`: unused in a real-world codebase, not modelled.
 2. A source `Sequence`'s generic algorithms (`map`, `filter`) reach the iterator only through the union.
 3. Subscript parameters of function type are not tracked as closure parameters.
+4. A function-typed parameter assigned to a property inside a method is not recorded by the index, so that flow is `.unknown`; a closure parameter read through a dependency's lock box or enum payload (swift-log `factory`, NIO `producerContinuation`) is not followed.
 
 ## `assume:` coverage
 

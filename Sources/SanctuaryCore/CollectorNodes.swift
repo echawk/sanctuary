@@ -13,6 +13,7 @@ extension Collector {
         nextID += 1
         f.isStatic = spec.isStatic
         f.locals.formUnion(spec.paramNames)
+        f.paramNames = spec.paramNames
         f.closureParams = spec.closureParams
         f.aliasParams = spec.aliasParams
         f.paramBuilders = spec.paramBuilders

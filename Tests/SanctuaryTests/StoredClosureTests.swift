@@ -209,7 +209,7 @@ import Testing
         #expect(try inferred(viaInout, "probe").contains("unknown"))
     }
 
-    @Test func aClosureThatCallsACapturedParameterStaysUnknown() throws {
+    @Test func aClosureThatCallsACapturedParameterTakesItsArguments() throws {
         let src = """
             struct Hook {
                 private let run: () -> Void
@@ -219,7 +219,7 @@ import Testing
             func make() -> Hook { Hook(work: { print(1) }) }
             func probe(_ h: Hook) { h.fire() }
             """
-        #expect(try inferred(src, "probe").contains("unknown"))
+        #expect(try inferred(src, "probe") == ["log"])
     }
 
     @Test func aClosureThatCallsALocalFunctionStaysUnknown() throws {

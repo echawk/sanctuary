@@ -40,6 +40,10 @@ struct IndexState {
     var paramAt: [LocKey: (node: FuncInfo, index: Int)] = [:]
     var implementations: Set<String> = []
     var nodeUSRs: [Int: [String]] = [:]
+    var referencesIndexed = false
+    var regionsInProgress: Set<String> = []
+    /// Closure literals by `file:line:column` of their start, with the call that takes each as an argument.
+    var literalArguments: [String: [(site: CallSite, index: Int)]]?
     var callSiteAt: [LocKey: (site: CallSite, node: FuncInfo)]?
     var callsByFile: [String: [(site: CallSite, node: FuncInfo)]]?
     var identsByFile: [String: [(name: String, loc: SourceLoc, node: FuncInfo)]]?
@@ -367,7 +371,7 @@ extension Solver {
             let valueCall =
                 occs.isEmpty
                 || occs.contains { ($0.kind == .parameter || $0.isStorageLike) && $0.roles.contains(.read) }
-            guard valueCall, !knownStoredClosureCall(site, occs, owner: owner) else { continue }
+            guard valueCall, !knownStoredClosureCall(site, occs, owner: owner, in: f, ix) else { continue }
             countUnknown(site.display, in: owner)
             addIntrinsic(owner, "unknown", Witness(site: site, via: nil, leaf: site.display, unknown: true))
         }

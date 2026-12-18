@@ -175,6 +175,7 @@ final class Collector: SyntaxVisitor {
                 aliasParams: Syntactic.closureParams(clause).1,
                 paramBuilders: Syntactic.builderParams(clause),
                 isStatic: n.modifiers.contains { $0.name.text == "static" || $0.name.text == "class" }))
+        noteFunctionAccess(n)
         return .visitChildren
     }
     override func visitPost(_ n: FunctionDeclSyntax) { funcStack.removeLast() }
@@ -300,6 +301,7 @@ final class Collector: SyntaxVisitor {
 
     override func visit(_ n: ClosureExprSyntax) -> SyntaxVisitorContinueKind {
         nested += 1
+        noteClosureLiteral(n)
         return .visitChildren
     }
     override func visitPost(_ n: ClosureExprSyntax) { nested -= 1 }
@@ -311,6 +313,7 @@ final class Collector: SyntaxVisitor {
 
     override func visit(_ n: IdentifierPatternSyntax) -> SyntaxVisitorContinueKind {
         funcStack.last?.locals.insert(n.identifier.text)
+        funcStack.last?.shadowing.insert(n.identifier.text)
         return .visitChildren
     }
     override func visit(_ n: ClosureParameterSyntax) -> SyntaxVisitorContinueKind {
