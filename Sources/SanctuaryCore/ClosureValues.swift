@@ -22,6 +22,23 @@ extension Solver {
         return false
     }
 
+    /// `value(...)` where the sources show the type of `value`: its `callAsFunction`, or the `dynamicallyCall` of a
+    /// `@dynamicCallable` type.
+    func calledAsFunction(_ site: CallSite, in f: FuncInfo) -> [FuncInfo] {
+        var shape = ValueShape.name(site.name)
+        if site.kind == .member {
+            guard let base = facts.receivers[LocKey(site.nameLoc ?? site.loc)]?.shape else { return [] }
+            shape = .member(base, site.name)
+        }
+        guard let type = typeText(shape, in: f).map(TypeText.simpleName), facts.typeNames.contains(type),
+            !facts.typeParameterNames.contains(type), !facts.protocolNames.contains(type)
+        else { return [] }
+        let direct = (byName["callAsFunction"] ?? []).filter {
+            $0.typeName == type && $0.hasBody && $0.accepts(site.labels ?? [])
+        }
+        return direct + (byName["dynamicallyCall"] ?? []).filter { $0.typeName == type && $0.hasBody }
+    }
+
     /// Whether a function value named `name` is one the analysis can see: source function, initialiser
     /// or a cataloged API.
     func referencesFunction(_ name: String, _ qualifier: String?, labels: [String]?) -> Bool {
@@ -54,6 +71,7 @@ extension Solver {
                 if !own.isEmpty { cands = own }
             }
         }
+        if site.kind == .member, !site.implicitMember { return matching(cands, receiverAt: site.loc, in: f) }
         return cands
     }
 }

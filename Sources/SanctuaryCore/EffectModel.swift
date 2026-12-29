@@ -9,7 +9,11 @@ public struct EffectModel: Sendable {
     public static let builtinImplies: [EffectName: [EffectName]] = [
         "io": [],
         "fs": ["io"], "net": ["io"], "db": ["io"], "env": ["io"], "log": ["io"],
-        "clock": [], "random": [], "mutableGlobal": [], "unsafe": [],
+        "clock": [], "random": [], "unsafe": [],
+        // State behind a reference; a mutable global is the kind every function can reach.
+        "sharedState": [], "mutableGlobal": ["sharedState"],
+        // Set and Dictionary order, hash values and addresses: they change between runs, as a random draw does.
+        "nondeterministic": ["random"],
         // The top effect: `allows` makes it accept every effect, and only a declaration of it accepts it.
         "unknown": [],
     ]

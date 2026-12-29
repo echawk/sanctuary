@@ -24,7 +24,7 @@ private func inferred(_ r: Report, _ name: String) -> [String]? {
 
 /// Async code (decision 12): an effect in any closure or task body counts for the enclosing function; an
 /// `await` or an actor hop is not an effect; `Task.sleep` is `.clock`; task, stream and continuation APIs
-/// are pure; actor-isolated instance state is not `.mutableGlobal`, a static or global is.
+/// are pure; actor-isolated instance state is `.sharedState`, a static or global is `.mutableGlobal`.
 @Suite struct AsyncCodeTests {
     /// Annotated functions whose inferred set is wider than, but covered by, what they declare.
     private static let coveredByDeclaration: [String: [String]] = [
@@ -34,9 +34,9 @@ private func inferred(_ r: Report, _ name: String) -> [String]? {
     private static let helpers: [String: [String]] = [
         "pureAsyncHelper()": [], "clockAsyncHelper()": ["clock"], "logsAsync()": ["log"],
         "makeStream()": [], "runBody(_:)": [], "runBodyLoud(_:)": [], "ignoresBody(_:)": [],
-        "Counter.bump()": [], "Counter.read()": [], "Counter.stamp()": ["clock"],
-        "Registry.touchLocal()": [], "Registry.touchStatic()": ["mutableGlobal"],
-        "Screen.rename()": [], "Screen.bumpCurrent()": ["mutableGlobal"],
+        "Counter.bump()": ["sharedState"], "Counter.read()": ["sharedState"], "Counter.stamp()": ["clock"],
+        "Registry.touchLocal()": ["sharedState"], "Registry.touchStatic()": ["mutableGlobal"],
+        "Screen.rename()": ["sharedState"], "Screen.bumpCurrent()": ["mutableGlobal"],
     ]
 
     @Test func fixtureHasTheExpectedEffectsInBothModes() throws {
@@ -129,7 +129,7 @@ private func inferred(_ r: Report, _ name: String) -> [String]? {
 
     @Test func awaitAndActorHopsAloneAreNotEffects() throws {
         let source = """
-            actor A { var n = 0; func bump() { n += 1 }; func read() -> Int { n } }
+            actor A { let n = 0; func bump() {}; func read() -> Int { n } }
             func helper() async -> Int { 1 }
             @Pure func probe(_ a: A) async -> Int {
                 await a.bump()

@@ -271,7 +271,12 @@ extension Solver {
     func visible(_ f: FuncInfo) -> Set<EffectName> {
         Set(
             (eff[f.id] ?? []).compactMap {
-                $0 == Solver.hiddenUnsafe ? nil : ($0 == Solver.containedUnsafe ? "unsafe" : $0)
+                switch $0 {
+                case Solver.hiddenUnsafe: return nil
+                case Solver.containedUnsafe: return "unsafe"
+                case Solver.ownState: return Solver.sharedState
+                default: return $0
+                }
             })
     }
 }

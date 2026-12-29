@@ -45,21 +45,21 @@ func writesFromOutside(_ h: inout Holder) { h.level = 2 }  // expect: pure
 @Observable final class Model {
     var count = 0
     var label = "x"
-    func bump() { count += 1 }  // expect: pure
-    var doubled: Int { count * 2 }  // expect: pure
-    func stampIt() { count = Int(Date().timeIntervalSince1970) }  // expect: clock
+    func bump() { count += 1 }  // expect: sharedState
+    var doubled: Int { count * 2 }  // expect: sharedState
+    func stampIt() { count = Int(Date().timeIntervalSince1970) }  // expect: clock, sharedState
 }
 
-func readsModel(_ m: Model) -> Int { m.count }  // expect: pure
-func writesModel(_ m: Model) { m.count = 5 }  // expect: pure
-func readsDerived(_ m: Model) -> Int { m.doubled }  // expect: pure
+func readsModel(_ m: Model) -> Int { m.count }  // expect: sharedState
+func writesModel(_ m: Model) { m.count = 5 }  // expect: sharedState
+func readsDerived(_ m: Model) -> Int { m.doubled }  // expect: sharedState
 
 enum Ctx {
     @TaskLocal static var level: Int = 0
 }
 
-func readsTaskLocal() -> Int { Ctx.level }  // expect: pure
-func scopesTaskLocal() -> Int { Ctx.$level.withValue(2) { Ctx.level } }  // expect: pure
+func readsTaskLocal() -> Int { Ctx.level }  // expect: sharedState
+func scopesTaskLocal() -> Int { Ctx.$level.withValue(2) { Ctx.level } }  // expect: sharedState
 func scopesWithClock() -> Int {  // expect: clock
     Ctx.$level.withValue(2) { Int(Date().timeIntervalSince1970) }
 }

@@ -357,6 +357,8 @@ private func check(_ text: String, config: Config = requireAll) -> Report {
         let lint = try runAnnotate(
             URL(fileURLWithPath: try Toolchain.find("swift")),
             ["format", "lint", "--strict", "--configuration", config.path, file.path], in: dir)
+        // An older toolchain's formatter cannot read a newer configuration: nothing to check then.
+        if lint.out.contains("Unable to read configuration") { return }
         #expect(lint.status == 0, "\(lint.out)")
         #expect(lint.out.isEmpty, "\(lint.out)")
     }

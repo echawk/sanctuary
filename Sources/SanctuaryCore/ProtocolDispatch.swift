@@ -23,22 +23,44 @@ extension Solver {
     func dispatchThroughRequirements(
         _ candidates: [FuncInfo], at site: SourceLoc, nameBased: Bool
     ) -> RequirementDispatch {
-        let reqs = candidates.filter { $0.kind == .requirement }
-        if reqs.isEmpty { return RequirementDispatch(targets: candidates, effects: [], origin: nil) }
+        let reqs = candidates.filter { $0.kind.isRequirement }
+        if reqs.isEmpty { return dispatchToOverrides(candidates, at: site) }
         let annotated = reqs.filter { $0.declared != nil }
         if !annotated.isEmpty { return RequirementDispatch(targets: annotated, effects: [], origin: nil) }
-        let others = candidates.filter { $0.kind != .requirement }
+        let others = candidates.filter { !$0.kind.isRequirement }
         if let open = reqs.first(where: { isOpenProtocol($0.typeName) }) {
             warnOnce(ProtocolDispatch.warning(at: site, requirement: open))
             // The known implementations stay targets: `.unknown` does not cover them, it is the top effect.
             let origin = "unannotated requirement of public protocol '\(open.typeName ?? "?")'"
             return RequirementDispatch(targets: others, effects: ["unknown"], origin: origin)
         }
-        let implemented =
-            nameBased ? reqs.contains { r in others.contains { implements($0, r) } } : !others.isEmpty
+        let implemented = reqs.contains { isImplemented($0, among: others, nameBased: nameBased) }
         let origin = "unannotated requirement with no conformance in the analysed files"
         return RequirementDispatch(
             targets: others, effects: implemented ? [] : ["unknown"], origin: implemented ? nil : origin)
+    }
+
+    /// Whether the analysed files show what a call through `requirement` runs. A property requirement may be met by a
+    /// stored property, which is not a node, so a conforming type is enough.
+    private func isImplemented(_ requirement: FuncInfo, among others: [FuncInfo], nameBased: Bool) -> Bool {
+        if requirement.kind == .propertyRequirement {
+            let proto = requirement.typeName ?? ""
+            return !others.isEmpty
+                || facts.conforms.keys.contains { $0 != proto && conforms(path: $0, to: proto) }
+        }
+        return nameBased ? others.contains { implements($0, requirement) } : !others.isEmpty
+    }
+
+    /// An `open` member may be overridden in a module the analysis cannot see, so an unannotated one is `.unknown`,
+    /// like an unannotated requirement of a public protocol. An annotation is the bound every override must keep.
+    private func dispatchToOverrides(_ candidates: [FuncInfo], at site: SourceLoc) -> RequirementDispatch {
+        guard
+            let open = candidates.first(where: {
+                $0.isOpenMember && $0.declared == nil && !($0.isDependency && config.dependencies == .all)
+            })
+        else { return RequirementDispatch(targets: candidates, effects: [], origin: nil) }
+        let origin = "unannotated open member of class '\(open.typeName ?? "?")'"
+        return RequirementDispatch(targets: candidates, effects: ["unknown"], origin: origin)
     }
 
     func isOpenProtocol(_ name: String?) -> Bool {
@@ -84,6 +106,8 @@ extension Solver {
             conformKeysByLast = idx
         }
         var out: Set<String> = []
+        // An alias stands for the types it names: `typealias Both = Named & Sized`.
+        defer { for a in out { out.formUnion(facts.typeAliases[a].map { TypeText.names(in: $0) } ?? []) } }
         let last = path.split(separator: ".").last ?? Substring(path)
         for k in conformKeysByLast?[last] ?? []
         where k == path || k.hasSuffix("." + path) || path.hasSuffix("." + k) {

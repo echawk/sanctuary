@@ -1,5 +1,8 @@
 # Coverage of the Swift constructs a real-world codebase uses
 
+This table is about one codebase and how often it uses each construct. [language.md](language.md) covers the language
+itself, feature by feature, with a program to accept and one to reject for each.
+
 The counts come from `grep` over the app, server and package sources of a real-world Swift codebase
 (approximate: a count is the number of lines that mention the construct). Every row with a fixture is
 run in both modes by `CoverageTests`; the fixture's declarations carry their expected effects in a
@@ -22,12 +25,13 @@ Fixture names are `Coverage<Name>.swift` unless stated. Mutation: `corpus` is `C
 | framework wrappers (`@State`, `@Environment`, `@Bindable`, ArgumentParser `@Option`) | — | 776 | covered (listed as pure) | SwiftUI |
 | unlisted wrapper (`@AppStorage`) | none seen | 0 | covered-unknown (unknown callee at each use) | Wrappers |
 | `@Observable`, `@ObservationIgnored` | — | 56 | covered | Wrappers |
-| `@MainActor`, `nonisolated`, actors | — | 119 | covered (isolation is not an effect) | Declarations, Async (not a Coverage fixture) |
+| `@MainActor`, `nonisolated`, actors | — | 119 | covered (isolation is not an effect; the state of an actor is `.sharedState`) | Declarations, Async (not a Coverage fixture) |
 | `@TaskLocal` | none | 0 | n/a (covered anyway) | Wrappers |
 | `@resultBuilder` definition and use | none | 0 | n/a (covered anyway) | Builders, corpus |
 | SwiftUI `ViewBuilder` bodies | — | ~600 | covered for catalogued views and modifiers (pure); any other SwiftUI symbol is covered-unknown; no separate actions summary yet (decision 23) | SwiftUI, SwiftUICatalogTests |
 | `#if`, `#elseif`, `#else`, `canImport`, `os()` | — | 55 | covered (inactive branch read syntactically) | Conditional |
 | `#file`, `#line`, `#function`, `#Preview` | — | 8 | covered | Literals |
+| macros without source (`#name`, `@Name`) | — | 0 | covered-unknown (a `catalog:` entry vouches) | LanguageNext |
 | `@Test`, `#expect`, `#Predicate` | Tests only (not analysed), none | 0 | n/a | none |
 | macro declarations | — | 4 | covered (the declaration has no body) | none |
 | key path expression `\T.p`, `\.p` | — | 760 | covered (property reads charged where written) | KeyPaths |
@@ -51,7 +55,7 @@ Fixture names are `Coverage<Name>.swift` unless stated. Mutation: `corpus` is `C
 | `for await` | — | 6 | covered | AsyncSequence |
 | custom `Sequence`, `IteratorProtocol` | none | 0 | n/a (covered anyway) | CbSequence, corpus |
 | `async let`, task groups, `Task {}` | — | 22 | covered | Async (not a Coverage fixture) |
-| `static let`, `static var` | — | 703 | covered (`static var` is `.mutableGlobal` when written) | Declarations |
+| `static let`, `static var` | — | 703 | covered (`static var` is `.mutableGlobal`) | Declarations |
 | `defer` | — | 76 | covered | Declarations, corpus |
 | `inout` parameters | — | 190 | covered | Declarations |
 | operator declarations, operators as values (`reduce(0, +)`) | — | 58 | covered | Closures, Declarations |
@@ -59,7 +63,7 @@ Fixture names are `Coverage<Name>.swift` unless stated. Mutation: `corpus` is `C
 | enums with payloads | — | 268 | covered | Declarations |
 | property observers `willSet`, `didSet` | none | 0 | n/a (covered anyway) | Wrappers, corpus |
 | `deinit` | — | 1 | covered | Declarations |
-| `weak`, `unowned`, `lazy var` | — | 11 | covered (not an effect) | Declarations |
+| `weak`, `unowned`, `lazy var` | — | 11 | covered (a `weak var` is `.sharedState`, `unowned(unsafe)` is `.unsafe`) | Declarations |
 | closure parameters that flow on (forwarded, called by a stored closure, or a closure literal's own parameter) | — | ~60 | covered in index mode (decision 22; `.unknown` when the flow is not fully visible) | ClosureFlowTests |
 | stored closure properties | — | 256 | covered-unknown in syntactic mode; index mode resolves a `let` or `private` `var` whose every value is visible (closure literals, function references, `nil`, initialiser parameters whose callers are all visible), else unknown | Closures, StoredClosureTests |
 | closure parameters, `@escaping`, `@Sendable` | — | 140 | covered (effects of the argument, Koka style) | Closures |
@@ -73,11 +77,11 @@ Fixture names are `Coverage<Name>.swift` unless stated. Mutation: `corpus` is `C
 | existentials and protocol dispatch | — | 534 | covered | Declarations, Protocols |
 | `Result` and `try?` | — | 414 | covered | Declarations |
 | unsafe pointers and buffers | — | 66 | covered (`.unsafe`) | Literals |
-| `@dynamicMemberLookup` | none | 0 | gap (unmodelled; no use) | none |
-| `@globalActor` | none | 0 | n/a | none |
-| `associatedtype` | none | 0 | n/a | none |
-| `Sequence` algorithm (`map`) over a source sequence | none | 0 | gap (covered only by the callback union) | CbSequence |
-| subscripts taking closures | none | 0 | gap (closure parameter kinds of a subscript are not tracked) | none |
+| `@dynamicMemberLookup` | none | 0 | n/a (covered anyway) | LanguageProtocols |
+| `@globalActor` | none | 0 | n/a (covered anyway) | LanguageConcurrency |
+| `associatedtype` | none | 0 | n/a (covered anyway) | LanguageProtocols |
+| `Sequence` algorithm (`map`) over a source sequence | none | 0 | covered (the callback union) | CbSequence, LanguageProtocols |
+| subscripts taking closures | none | 0 | covered (the closure is charged where it is written) | LanguageFunctions |
 | `inout` closure or `@autoclosure` parameter | — | few | covered-unknown for `@autoclosure` stored, else covered | Closures |
 | C function from a system header (`socket`, `read`, `kevent`) | dependency code | n/a to a real-world codebase itself | covered (libc catalog, round 6) | DepProject |
 | C function of another C library (`CFixture.fixture_add`) | — | few | covered-unknown (`.unknown` naming the module and symbol; `assume:` vouches, and an unused entry is reported) | DepProject |
@@ -125,18 +129,17 @@ Fixture names are `Coverage<Name>.swift` unless stated. Mutation: `corpus` is `C
   of the same file; a node of the same qualified name in another file or package is another function.
 - Default argument expressions are charged to the callee, so every call carries their effects even when
   the caller passes the argument.
-- `callAsFunction` on a value of unknown type is `[clock, io]` syntactically (every implementation by
-  name, plus the unknown call).
+- `callAsFunction` on a value whose type the sources do not show is every implementation by name, plus the unknown
+  call, in syntactic mode.
 - `#if` branches the compiler did not build are read syntactically. Identifier references in inactive
   branches are not resolved.
 - SwiftUI bodies are pure for catalogued views and modifiers; the action closures count for the enclosing function (decision 23).
 
 ## Remaining gaps
 
-1. `@dynamicMemberLookup`: unused in a real-world codebase, not modelled.
-2. A source `Sequence`'s generic algorithms (`map`, `filter`) reach the iterator only through the union.
-3. Subscript parameters of function type are not tracked as closure parameters.
-4. A function-typed parameter assigned to a property inside a method is not recorded by the index, so that flow is `.unknown`; a closure parameter read through a dependency's lock box or enum payload (swift-log `factory`, NIO `producerContinuation`) is not followed.
+1. A source `Sequence`'s generic algorithms (`map`, `filter`) reach the iterator only through the union: imprecise.
+2. The open rows of [language.md](language.md).
+3. A function-typed parameter assigned to a property inside a method is not recorded by the index, so that flow is `.unknown`; a closure parameter read through a dependency's lock box or enum payload (swift-log `factory`, NIO `producerContinuation`) is not followed.
 
 ## `assume:` coverage
 

@@ -34,7 +34,7 @@ extension Collector {
         } else if let m = x.as(MemberAccessExprSyntax.self) {
             (kind, nameLoc) = (.name, loc(m.declName))
         }
-        return ValueExpr(kind: kind, region: region(of: x), nameLoc: nameLoc)
+        return ValueExpr(kind: kind, region: region(of: x), nameLoc: nameLoc, shape: Syntactic.shape(x))
     }
 
     func richParams(_ clause: FunctionParameterClauseSyntax, unlabeled: Bool = false) -> [ParamInfo] {
@@ -42,6 +42,7 @@ extension Collector {
         for (i, p) in clause.parameters.enumerated() {
             out[i].defaultValue = p.defaultValue.map { value($0.value) }
             out[i].nameLoc = loc(p.secondName ?? p.firstName)
+            out[i].type = p.type.trimmedDescription
         }
         return out
     }

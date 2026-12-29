@@ -87,8 +87,17 @@ extension Catalog {
         "Edge.Set": ["all", "top", "bottom", "leading", "trailing", "horizontal", "vertical"],
         "Alignment": ["center", "leading", "trailing", "top", "bottom"],
         "HorizontalAlignment": ["center", "leading", "trailing"],
+        "ToolbarItemPlacement": [
+            "automatic", "principal", "navigation", "status", "keyboard", "primaryAction", "secondaryAction",
+            "confirmationAction", "cancellationAction", "destructiveAction", "topBarLeading",
+            "topBarTrailing",
+            "bottomBar",
+        ],
         "VerticalAlignment": ["center", "top", "bottom", "firstTextBaseline"],
     ]
+
+    /// The same members written without their type (`.confirmationAction`), for syntactic mode.
+    static let swiftUIImplicitMembers = Set(swiftUIStatics.values.joined())
 
     /// Property wrappers whose reads and writes are local view state (roadmap item 4 adds the storage wrappers).
     private static let swiftUIStateOwners = ["State", "Binding", "Bindable", "Environment", "FocusState"]

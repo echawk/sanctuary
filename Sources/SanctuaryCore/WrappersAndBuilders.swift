@@ -40,6 +40,23 @@ extension Solver {
         }
     }
 
+    /// A wrapped local or parameter makes the wrapper and runs its accessors in this body. The index records none of
+    /// it, so every accessor counts where the variable is declared.
+    func addLocalWrappers(_ f: FuncInfo) {
+        for w in f.localWrappers {
+            addUnknownWrapper(unknownWrapperAttributes([w]), name: w.name, at: w.loc, in: f)
+            let own = w.attributes.filter { facts.wrapperTypes.contains($0) }
+            let inits = (byName["init"] ?? []).filter { own.contains($0.typeName ?? "") }
+            let accessors = ((props["wrappedValue"] ?? []) + (props["projectedValue"] ?? [])).filter {
+                own.contains($0.typeName ?? "") && $0.hasBody
+            }
+            let site = CallSite(
+                loc: w.loc, kind: .bare, qualifier: nil, name: w.name, labels: nil,
+                display: "property wrapper of '\(w.name)'")
+            addEdge(f, site, inits + accessors + own.flatMap { implicit[$0] ?? [] })
+        }
+    }
+
     private static let builderMethodNames = [
         "buildBlock", "buildExpression", "buildOptional", "buildEither", "buildArray",
         "buildLimitedAvailability", "buildFinalResult", "buildPartialBlock",
@@ -95,7 +112,8 @@ extension Solver {
         for w in wrapped {
             for a in w.attributes
             where !facts.wrapperTypes.contains(a) && !WrapperCatalog.pureWrappers.contains(a)
-                && !WrapperCatalog.notWrappers.contains(a) && !out.contains(a)
+                && !WrapperCatalog.notWrappers.contains(a) && !facts.globalActors.contains(a)
+                && !out.contains(a)
             {
                 out.append(a)
             }

@@ -56,6 +56,8 @@ struct CallSite {
     var decodes: String?
     /// The argument expressions, parallel to `labels`; empty for a reference.
     var args: [ValueExpr] = []
+    /// `x.first?()` and `x.first!()` call the value that `x.first` holds, whatever a method of that name does.
+    var callsValue = false
     var isReference: Bool { labels == nil }
 }
 
@@ -63,6 +65,8 @@ struct ParamInfo {
     var label: String
     var hasDefault: Bool
     var variadic: Bool
+    /// The type as written, with its ownership words (`inout Set<Int>`).
+    var type = ""
     /// The default value, as written.
     var defaultValue: ValueExpr?
     /// Where the parameter's internal name is declared: the index records the parameter there.
@@ -81,6 +85,8 @@ struct ValueExpr {
     var region: SourceRegion
     /// The name token, which is where the index records the symbol.
     var nameLoc: SourceLoc?
+    /// What the syntax shows about its type.
+    var shape = ValueShape.unknown
 }
 
 /// A stored property: what the checker needs to see every value its closure may hold (StoredClosures.swift).
@@ -106,8 +112,14 @@ enum FuncKind {
     /// A closure or function value that a stored property may hold (StoredClosures.swift): no body of its own,
     /// it takes the effects of the sites written inside it.
     case closureValue
+    /// A property or subscript a protocol requires.
+    case propertyRequirement
 
-    var isAccessor: Bool { self == .getter || self == .setter || self == .observer || self == .propertyInit }
+    /// Nodes of a property or subscript, found by its name rather than as a callee.
+    var isAccessor: Bool {
+        [.getter, .setter, .observer, .propertyInit, .propertyRequirement].contains(self)
+    }
+    var isRequirement: Bool { self == .requirement || self == .propertyRequirement }
 }
 
 final class FuncInfo {
@@ -170,6 +182,44 @@ final class FuncInfo {
     /// Names bound by a pattern inside the body (`let op = ...`, `for op in`): a use of a parameter that one of
     /// them shadows is not a use of the parameter.
     var shadowing: Set<String> = []
+    /// The declaration in the source, from its first token to its last.
+    var region: SourceRegion?
+    /// The result type as written; nil for a function that returns nothing.
+    var result: String?
+    /// The attributes on the declaration and its function-typed parameters, for `Attributes.swift`.
+    var attributes: [(name: String, loc: SourceLoc)] = []
+    /// Constructs in the body the analysis does not model (LanguageSupport.swift).
+    var unmodelled: [(what: String, loc: SourceLoc)] = []
+    /// What the syntax shows about the type of each parameter and local.
+    var bindings: [String: [ValueShape]] = [:]
+    /// Names that cannot be assigned to: a write through one of them goes through a reference.
+    var constants: Set<String> = []
+    /// Local `var`s, with the number of closures around the declaration.
+    var localVars: [String: Int] = [:]
+    /// Uses of a local `var` inside a closure that may outlive the call (SharedState.swift).
+    var capturedVars: [CapturedVar] = []
+    /// Uses of a local function or closure, listed in `capturingLocals`, as a value.
+    var localValueUses: [CapturedVar] = []
+    /// Writes through a name that cannot be assigned to, so through a reference.
+    var referenceWrites: [(text: String, loc: SourceLoc, target: ValueShape, depth: Int)] = []
+    /// Locals bound to an object made in this body.
+    var madeHere: Set<String> = []
+    /// The local each constructor call in an initial value makes, by the position of the call.
+    var madeAt: [LocKey: String] = [:]
+    /// Expressions read in order by an operator or string interpolation.
+    var orderedUses: [(shape: ValueShape, loc: SourceLoc)] = []
+    /// `for` loops, whose iterator the syntax does not show.
+    var loops: [Loop] = []
+    /// Property wrappers on locals and parameters.
+    var localWrappers: [WrappedProp] = []
+    /// Local functions and closures that use a `var` of the enclosing body.
+    var capturingLocals: Set<String> = []
+    /// `mutating`, or an accessor that is: a write to `self` stays in the caller's variable.
+    var isMutating = false
+    /// A `distributed` method: the actor may live on another machine.
+    var isDistributed = false
+    /// An `open` member of an `open` class: other modules may override it.
+    var isOpenMember = false
 
     init(
         id: Int, name: String, typeName: String?, kind: FuncKind, params: [ParamInfo],
@@ -192,6 +242,7 @@ final class FuncInfo {
         switch kind {
         case .getter, .setter, .observer:
             return base + (name == "subscript" ? sig : "") + " { \(accessorName ?? "get") }"
+        case .propertyRequirement: return base + (name == "subscript" ? sig : "")
         case .propertyInit: return base + " { init }"
         case .closureValue: return name
         case .deinitializer: return base
@@ -255,6 +306,33 @@ struct ProgramFacts {
     var assignments: [LocKey: ValueExpr] = [:]
     /// Structs (`file#TypePath`) that declare an initialiser in their body: they have no memberwise one.
     var structsWithInit: Set<String> = []
+    /// What each `typealias` stands for, and the written or initial type of each property by its owner's simple name.
+    var typeAliases: [String: String] = [:]
+    var propertyShapes: [String: [String: ValueShape]] = [:]
+    /// Stored properties whose every access has an effect: a `var` of a class or actor, a task-local value.
+    var stateVars: [StateVar] = []
+    /// The receiver of each member access, by the position of the member's name.
+    var receivers: [LocKey: Receiver] = [:]
+    /// Calls (by the position of the callee's name) that read a set or dictionary in order and pass the result where
+    /// order is lost, and those whose closure keeps state between elements (OrderFreedom.swift).
+    var orderFreeUses: Set<LocKey> = []
+    var statefulCalls: Set<LocKey> = []
+    /// `values.reduce(0, +)`: what is summed, by the position of `reduce`.
+    var sums: [LocKey: ValueShape] = [:]
+    /// Key-path components that may be written through.
+    var keyPathWrites: Set<LocKey> = []
+    /// Classes and actors, and types declared `@dynamicMemberLookup`.
+    var referenceTypes: Set<String> = []
+    var protocolNames: Set<String> = []
+    /// The types of the values that an enum's cases carry.
+    var payloads: [String: [String]] = [:]
+    /// Types with an attribute the analysis does not know: a macro may add members and accessors to them.
+    var macroTypes: Set<String> = []
+    /// Types declared `@globalActor`: their name as an attribute isolates, it wraps nothing.
+    var globalActors: Set<String> = []
+    /// Names of properties, tuple elements and associated values: reading a stored one runs nothing.
+    var memberNames: Set<String> = []
+    var dynamicMemberTypes: Set<String> = []
     /// Every closure literal and its named parameters (ClosureFlow.swift).
     var closureLiterals: [ClosureLiteral] = []
 }
@@ -286,4 +364,46 @@ struct ClosureLiteral {
     var params: [String?]
     /// Written with no parameter list, so `$0` names the arguments.
     var anonymous: Bool
+}
+
+/// A stored property that carries an effect wherever it is read or written.
+struct StateVar {
+    var owner: String
+    var name: String
+    var loc: SourceLoc
+    var effect: EffectName
+}
+
+/// The value a member is reached through; `shape` is nil for the implicit `self`.
+struct Receiver {
+    var shape: ValueShape?
+    /// Closures around the access inside its function.
+    var depth: Int
+}
+
+/// `for x in sequence`: the loop calls `makeIterator()` and `next()`, which the source does not spell.
+struct Loop {
+    var loc: SourceLoc
+    var sequence: ValueShape
+    /// Where the index records the sequence's own name, if it has one.
+    var nameLoc: SourceLoc?
+    var isAsync: Bool
+    /// The body does the same whatever the order of the elements.
+    var orderFree = false
+    /// What the body adds to: the order shows in the rounding unless these are integers.
+    var sums: [ValueShape] = []
+}
+
+/// A local `var` used in a closure. Whether the closure outlives the call depends on where it goes.
+struct CapturedVar {
+    enum Destination {
+        case stored
+        /// Passed to a call: it escapes when the parameter does.
+        case argument(callee: String, label: String?, index: Int)
+        /// Bound to a local constant, which may in turn be used as a value.
+        case local(String)
+    }
+    var name: String
+    var loc: SourceLoc
+    var destination: Destination
 }

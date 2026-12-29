@@ -23,7 +23,7 @@ import Testing
         ("mutantCounter += 1", "mutableGlobal"),
         ("var v = 0; withUnsafePointer(to: &v) { _ in }", "unsafe"),
         ("_ = fixture_tick()", "unknown"),
-        ("_ = socket(AF_INET, SOCK_STREAM, 0)", "net"),
+        ("_ = socket(AF_INET, 1, 0)", "net"),
         ("var b: UInt8 = 0; _ = read(0, &b, 1)", "io"),
     ]
 

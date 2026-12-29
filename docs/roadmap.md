@@ -6,7 +6,8 @@ implies every effect, and a value is resolved only when every value it can take 
 with fixture tests and mutation tests in which a real effect, routed through the new path, must still be
 caught.
 
-Order: 1, 2, 3, 4, 7, 5, 6, 8, 9.
+Done since this was written: 3 (the rule), 4 (the fail-closed part), 5, 6, 7 and most of 8; see the notes under each.
+Order of what is left: 1, 2, 8 (macros), 4 (more catalog entries), 9.
 
 ## 1. Closures passed through ordinary functions (partly done: see decision 22)
 
@@ -86,6 +87,8 @@ it was checked against.
 
 ## 3. Unannotated public protocol requirements
 
+**Done:** the rule, also for property, subscript and initialiser requirements and for `open` members.
+
 **Semantics.** Unchanged (decision 16). A requirement with no annotation is `.unknown`, because a conformance
 outside the analysed code can do anything. The fix belongs to the project: annotate the requirement with
 `@Effects(...)`. Each visible conformance is then checked against that annotation, and a conformance with
@@ -97,6 +100,8 @@ visible conformances, for a person to confirm.
 **Coverage.** A mutation where one conformance exceeds the annotation must be flagged.
 
 ## 4. Property wrappers outside the project
+
+**Done:** a wrapper with no catalog entry is `.unknown` at each use. **Not done:** the entries for the storage wrappers.
 
 **Semantics.** Reading or writing `wrappedValue` is a call.
 
@@ -112,6 +117,8 @@ catalog entry must stay `.unknown`.
 
 ## 5. `@dynamicMemberLookup`
 
+**Done**, both forms (`dynamicMemberBad`, `dynamicKeyPathBad` in the language fixtures).
+
 **Semantics.** `x.member` resolves to `subscript(dynamicMember:)`, both the key-path and the string form. Its
 effects are that subscript's.
 
@@ -119,12 +126,18 @@ effects are that subscript's.
 
 ## 6. Subscripts that take closures
 
+**Done:** the closure is charged where it is written, and a call of the parameter adds nothing (`subscriptClosureBad`).
+
 **Semantics.** The same as functions that take closures (item 1): a subscript is a function with brackets, and
 its closure parameters are effect variables.
 
 **Coverage.** The item 1 fixtures, written with subscript syntax.
 
 ## 7. `Sequence` algorithms over a project sequence
+
+**Done as a union:** a source `next()` reaches every algorithm and conversion that reads a source sequence
+(`sequenceMapBad`, `sequenceArrayBad`, `sequencePlusBad`). **Not done:** the concrete iterator only, where the type is
+known.
 
 **Today.** `map` over a project `Sequence` is covered only by the union of every callback.
 
@@ -139,6 +152,10 @@ its closure parameters are effect variables.
 unrelated call.
 
 ## 8. Constructs not yet in the matrix
+
+**Done:** noncopyable types, parameter packs and distributed actors ([language.md](language.md)). **Not done:** the
+expansion of the project's own macros, which is `.unknown`; key paths to methods and `yielding` accessors, which the
+parser release in use rejects.
 
 **Semantics.**
 

@@ -10,10 +10,15 @@ import Testing
         "CoverageCbDecode", "CoverageCbEncode", "CoverageCbSequence", "CoverageCbDescription",
         "CoverageWrappers", "CoverageSwiftUI", "CoverageConditional", "CoverageBuilders",
         "CoverageKeyPaths", "CoverageDeclarations", "CoverageLiterals",
+        "LanguageBasics", "LanguageFunctions", "LanguageTypes", "LanguageProtocols", "LanguageConcurrency",
+        "LanguageMore", "LanguageNext",
     ]
 
     @Test(arguments: fixtures)
     func fixtureMatchesItsExpectations(_ name: String) throws {
+        #if !canImport(SwiftUI)
+            if name == "CoverageSwiftUI" { return }
+        #endif
         let problems = try CoverageHarness.check(name)
         #expect(problems.isEmpty, "\(problems.joined(separator: "\n"))")
     }

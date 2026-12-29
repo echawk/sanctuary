@@ -32,8 +32,10 @@ Add the package to `Package.swift` and depend on the `Sanctuary` library from ea
 .target(name: "App", dependencies: [.product(name: "Sanctuary", package: "sanctuary")]),
 ```
 
-Build the checker with `swift build -c release --product sanctuary` (macOS; index mode needs the toolchain's
-`libIndexStore`, see `docs/index-store.md`). The design decisions behind the rules are in `docs/design.md`; the planned semantics for the remaining gaps are in `docs/roadmap.md`.
+Build the checker with `swift build -c release --product sanctuary` (macOS or Linux; index mode needs the toolchain's
+`libIndexStore`, see `docs/index-store.md`; on Linux SwiftPM needs `-Xcxx -fblocks` for the index library). What the
+checker does with each feature of the language is in [`docs/language.md`](docs/language.md), the design decisions behind
+the rules are in `docs/design.md`, and the plans for what is still open are in `docs/roadmap.md`.
 
 ## Usage
 
@@ -78,7 +80,7 @@ sanctuary dump-index <store> <files...>
 | `--summary` | with `why --effect name`: count the project functions per origin of that effect |
 
 Exit codes: 0 clean or warnings only, 1 at least one error, 2 usage error, parse error, or a missing or
-unreadable index (missing `libIndexStore.dylib`, failed build). Without `--index-store` or `--build` the run
+unreadable index (missing `libIndexStore`, failed build). A path that holds no Swift file is an error too. Without `--index-store` or `--build` the run
 is purely syntactic and needs no build.
 
 ## Diagnostics
@@ -117,8 +119,8 @@ wwarning: [MissingEffectAnnotation]                               # keep these a
 ### Unknown effects (fail closed)
 
 `.unknown` is the top effect: it implies every effect. Lack of information is `.unknown`, never `.io`:
-an unknown callee, an unannotated public protocol requirement, a closure of unknown origin, an unmodelled
-construct. Only `@Effects(.unknown)` accepts it. `.io` means known I/O only (`readLine`, `Process`).
+an unknown callee, an unannotated public protocol requirement or `open` member, a closure of unknown origin, a macro
+or result builder without source, and any syntax the checker does not know (decision 24). Only `@Effects(.unknown)` accepts it. `.io` means known I/O only (`readLine`, `Process`).
 
 `-strict-effects=<level>` (or `strict_effects:` in the config; the flag wins) chooses how strict that is:
 
@@ -287,12 +289,13 @@ no longer infers (stale after `contain_unsafe` is switched on).
 
 | | Syntactic (default) | Index store (`--index-store`, `--build`) |
 |---|---|---|
-| Needs | sources only | a debug build of the package, and the toolchain's `libIndexStore.dylib` |
+| Needs | sources only | a debug build of the package, and the toolchain's `libIndexStore` |
 | Callee resolution | base name and argument labels; every candidate is a possible callee | the callee's USR, from the compiler |
 | Overloads, methods on inferred types | merged by name | told apart |
 | Framework callees | bare member-name catalog entries | qualified names (`Foundation.FileManager.currentDirectoryPath`) |
 | Dispatch | by name | overrides and conformances from the index |
-| Calls the syntax does not show | invisible | seen (string interpolation, `for in`, literals, implicit accessors) |
+| Calls the syntax does not show | the union of the source declarations they may reach | seen (string interpolation, `for in`, literals, implicit accessors) |
+| When it is wrong | it reports too much: another declaration of the same name, or `.unknown` | rarely |
 
 Index mode is the one to trust. The syntactic mode is the fallback: it is used for any file that
 the index store does not contain (a file outside the built target, or a package that has not been
@@ -311,10 +314,31 @@ Details, limits and the catalog format are in [`docs/index-store.md`](docs/index
 ## Effects
 
 `io` (umbrella over `fs`, `net`, `db`, `env`, `log`), `fs`, `net`, `db`, `clock`, `random`,
-`env`, `log`, `mutableGlobal`, `unsafe`, and `unknown`, the top effect (see "Unknown effects").
+`env`, `log`, `nondeterministic`, `sharedState`, `mutableGlobal`, `unsafe`, and `unknown`, the top effect (see "Unknown
+effects"). `random` covers `nondeterministic`, and `sharedState` covers `mutableGlobal`.
 `a implies b` makes `a` a sub-effect of `b`: declaring `.net` covers a `.weather` call, not the other way round,
 and `.io` covers `fs`, `net`, `db`, `env` and `log`. Declare effects in source (`Effect("name", implies: [...])`)
 or in config.
+
+A `@Pure` function gives the same result for the same arguments, in every run, and changes nothing its caller can see
+except through its `inout` parameters. Two effects exist for that reason:
+
+- **`sharedState`**: a `var` of a class or an actor, a task-local value, an atomic, a task's cancellation, a variable
+  that an escaping closure captures. Another holder of the object can change it between two calls, and sees what this
+  function writes. An object the function makes itself is private until it is given away, so building a result in a
+  local class instance is pure (decision 25).
+- **`nondeterministic`**: the iteration order of a `Set` or `Dictionary`, a `hashValue`, the order in which the tasks of
+  a group finish. Swift seeds its hashing for each run. A use that does not show the order is pure: `sorted()`,
+  `count`, `contains`, `Set(d.values)`, a loop that files each element under its own key or adds up integers. Sorting
+  by a property that two elements can share is not one of them: the tied elements stay in the random order
+  (decision 26).
+
+```swift
+func ranking(_ votes: [String: Int]) -> [String] {
+    votes.sorted { $0.value > $1.value }.map(\.key)                       // .nondeterministic: ties
+    votes.sorted { ($0.value, $0.key) > ($1.value, $1.key) }.map(\.key)   // pure: the name breaks a tie
+}
+```
 
 ### Containing `unsafe` in dependencies
 
@@ -453,14 +477,16 @@ Concurrency adds no effects of its own. The rules, which both modes follow:
 | `Task.sleep(for:)`, `Task.sleep(nanoseconds:)`, `ContinuousClock().sleep(for:)` | `.clock` |
 | `Task`, `TaskGroup`, `AsyncStream` and its continuation (`yield`, `finish`), checked and unsafe continuations, `withCheckedContinuation` | pure |
 | `for await x in s` | the iterator's `next()`: pure for the standard library's sequences, the source `next()` for a source `AsyncSequence` |
-| actor-isolated stored state (`await actor.x`, a write inside an actor method) | none: it is not `.mutableGlobal` |
+| actor-isolated stored state (`await actor.x`, a write inside an actor method) | `.sharedState`; a `let` of an actor is pure |
+| `Task.isCancelled`, `Task.checkCancellation()`, `task.cancel()`, `Task.currentPriority` | `.sharedState` |
+| `for await x in group`, `group.next()` | `.nondeterministic`, unless the order does not show (see "Effects") |
+| a call of a `distributed` method | `.net` |
 | a `static var`, a global `var`, `@MainActor var`, even on an actor | `.mutableGlobal`, as anywhere else |
 | calling an `async` closure parameter `body()` | none: the closure passed in is charged where it is written (see "Closure values") |
 
 Catalog entries for these APIs carry reasons (`Swift.Task.*`, `Swift.AsyncStream.*`, `_Concurrency.*`,
 and others; the standard library demangles `Task`, `AsyncStream` and `MainActor` under `Swift`, and free
-functions such as `withTaskGroup` under `_Concurrency`). Limits: task ordering and cancellation are not
-modelled; a `for await` over a source `AsyncSequence` takes the union of every source
+functions such as `withTaskGroup` under `_Concurrency`). Limits: a `for await` over a source `AsyncSequence` takes the union of every source
 `AsyncIteratorProtocol.next()` (index mode: only when the loop's `makeAsyncIterator()` is a source one;
 syntactic mode: whenever any source `next()` exists), so it is imprecise, not unsound. `resume()` with no
 arguments on a continuation is an unknown callee in syntactic mode (the name is shared with
@@ -488,7 +514,8 @@ A conformance belongs to the type at its nested path (`Parent.Iterator`): two ne
 in different parents are two types, so a conformance of one does not make the other a callback target. An
 extension is matched by the path as written, and a path that is a suffix of the other (a module prefix, or a
 shorter spelling) is joined, which errs towards more targets.
-Property and subscript requirements are not nodes of the call graph and are not covered by this rule.
+Property, subscript and initialiser requirements follow the same rule, and so does an `open` or `dynamic` member of a
+class, which another module can override: `.unknown` until it is annotated.
 
 ### Text conversions
 
@@ -522,6 +549,9 @@ proves the plumbing against the checker's own design; name resolution is covered
 
 `Fixtures/Coverage*.swift` hold one fixture per Swift construct a real-world codebase uses (`docs/coverage.md`), each with its
 expected effects in trailing `// expect:` comments, checked in both modes by `CoverageTests`.
+`Fixtures/Language*.swift` hold the programs behind `docs/language.md`, one to accept and one to reject for each feature
+of the language; `LanguageTableTests` keeps the table and the programs in step, and `LanguageSupportTests` fails when
+the parser gains a kind of syntax that has no treatment.
 `Fixtures/CoverageCorpus.swift` extends the mutation suite to code that runs without a visible call: a
 declaration marked `// mutate: a, b` (a framework callback, a wrapper accessor, a builder, `callAsFunction`)
 has effects inserted into its body, and the named `@Pure` drivers must report them
@@ -579,8 +609,9 @@ See [`docs/index-store.md`](docs/index-store.md) for the details, the cost and t
   local bound to a closure or function reference, and a `callAsFunction` receiver are not: see
   "Closure values"). A framework callback into a user conformance is the union of the source
   implementations, filtered by conformance (see `docs/coverage.md`). Multiple violations of one effect in a
-  function count once; macros and `Task` ordering are not modelled. A property wrapper from outside the
+  function count once; a macro of the project is `.unknown`, because its expansion is not read. A property wrapper from outside the
   analysed files that is not in the built-in list is an unknown callee at each use.
+- Traps and termination are not effects: a pure function may stop the program or run forever (`docs/language.md`).
 - `docs/coverage.md` lists every Swift construct a real-world codebase uses with its status (`covered`, `covered-io`, `gap`).
 - Dependencies: code the build did not compile (another platform, an inactive `#if` branch) is read by name inside
   its own package; a callback from a project call into a dependency type's implementation is not seen (see
@@ -589,15 +620,16 @@ See [`docs/index-store.md`](docs/index-store.md) for the details, the cost and t
   extension is not resolved, and an extension spelled with a different path than the declaration is joined by suffix.
 - Index mode: closed-world dispatch (only implementations in the analysed files are known; a
   conformance in another module is not); members the compiler synthesises for a source type
-  (`rawValue`, `allCases`, memberwise and Codable members) are pure; local functions have no index
+  (`rawValue`, `allCases`, memberwise members) are pure, and derived `==`, `hash(into:)`, `encode(to:)` and
+  `init(from:)` run those of the type's parts; local functions have no index
   symbols, so their bodies count in the enclosing declaration; unknown frameworks are `.unknown`.
 - Both modes: an implicit member expression (`.name(...)`) can only name a static member or an enum case, so
   instance methods of that name are not candidates; with neither, it is an unknown callee, never a same-named
   function elsewhere. `decode(T.self)` reaches `T.init(from:)` only when `T` is a toolchain type or a source type
   with its own `init(from:)`, and no generic parameter, associated type or typealias is called `T`; otherwise the
   union of the package's `init(from:)` stays.
-- Syntactic mode: see `docs/index-store.md`; it is sound but imprecise for source callees and can
-  miss framework property reads and framework calls hidden behind a same-named source method.
+- Syntactic mode: see `docs/index-store.md`; it is imprecise, and it can miss a framework call hidden behind a source
+  method of the same name when nothing shows the type of the receiver.
 
 Anything the tool cannot model should surface as an unknown callee, not as a pass.
 

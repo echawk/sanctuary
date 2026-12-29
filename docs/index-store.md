@@ -5,17 +5,18 @@ with the compiler's own: the Swift index store written by a debug build.
 
 ## Getting an index
 
-- `--build <package> [--target <name>]` runs `xcrun swift build --package-path <package> -c debug`
+- `--build <package> [--target <name>]` runs the `swift build` of the active toolchain (`xcrun` on macOS, the `PATH` on Linux),
+  as `swift build --package-path <package> -c debug`
   (no extra flags, so an up-to-date package is not rebuilt), then looks for the store the build
   wrote: `<package>/.build/out`, `.build/debug/index/store` or `.build/<triple>/debug/index/store`,
   newest first. Nothing in the package is modified; `.build` is where SwiftPM already writes.
 - `--index-store <dir>` uses a store you built yourself (`swiftc -index-store-path dir ...` or
   `swift build -Xswiftc -index-store-path -Xswiftc dir`).
-- The reader is `libIndexStore.dylib` from the active toolchain: `xcrun --find swift`, then
-  `../lib/libIndexStore.dylib`. If it is missing the run fails with exit 2 and a message naming
+- The reader is `libIndexStore` from the active toolchain: the folder of `swift`, then `../lib/libIndexStore.dylib`
+  (`.so` on Linux). If it is missing the run fails with exit 2 and a message naming
   the path it tried; `SANCTUARY_INDEXSTORE_LIB=/path` overrides it. Package dependency:
   `swiftlang/indexstore-db`, pinned to a commit (`release/6.4.4`; the repository has no semver tags).
-  It needs macOS 14.
+  It needs macOS 14, or Linux with `-Xcxx -fblocks`.
 - `<paths...>` must be the files that the build compiled. Files missing from the store are analysed
   syntactically (summary line, `report.index.functionsSyntactic`). A function in an indexed file whose definition
   the store does not have at its position is read by name too, and counted apart (`functionsUnmatched`).
@@ -43,13 +44,14 @@ with the compiler's own: the Swift index store written by a debug build.
    literals, implicit accessor calls) are seen. Occurrences outside any known container are counted
    (`occurrencesUnattributed`).
 3. The callee USR is expanded with every symbol that overrides it or implements it (`overrideOf`
-   relations, transitively) and mapped to nodes. Initialisers are not expanded.
+   relations, transitively) and mapped to nodes. An initialiser is expanded when the call does not name the type it makes
+   (decision 27).
 4. A callee with no source node is looked up in the catalog by qualified name, derived from the USR:
    Swift USRs are demangled by the toolchain's `swift-demangle` in one batch; Objective-C and C USRs are
    parsed (`c:objc(cs)NSFileManager(im)currentDirectoryPath` is `Foundation.FileManager.currentDirectoryPath`,
-   `NSTask` is `Foundation.Process`). No entry means unknown: `.io`, counted in the trust report.
+   `NSTask` is `Foundation.Process`). No entry means `.unknown`, counted in the trust report.
 5. Calls the index does not record (a closure parameter called as `f()`, a stored closure) are found
-   syntactically and are unknown `.io`, except calls of local functions, whose bodies already count in
+   syntactically and are `.unknown`, except calls of local functions, whose bodies already count in
    the enclosing declaration.
 
 ## Catalog
@@ -75,7 +77,7 @@ carry a reason are `Catalog.documented`. They appear next to the project's in th
 - Class method call: the method and all overrides in the analysed files.
 - Protocol requirement call: see "Protocols and dispatch" below.
 - A requirement of a protocol declared outside the sources (`Hashable.hash(into:)`) fans out to source
-  implementations; it adds the catalog's entry for the requirement, or `.io` when there is neither an
+  implementations; it adds the catalog's entry for the requirement, or `.unknown` when there is neither an
   implementation nor an entry.
 - Memberwise and implicit initialisers have no node: construction edges to the type's stored-property
   initialisers and `deinit`.
@@ -88,18 +90,17 @@ the requirement's annotation and the protocol's access modifier (read from the d
 
 - **Annotated** (`@Pure`, `@Effects(...)`): the requirement alone is the target; each implementation is
   checked against it. No warning.
-- **Unannotated, `public` / `open` / `package` protocol**: the effects of the call are `.io` and a warning is
-  emitted at the call site (`call to 'Worker.work()' dispatches through unannotated requirement of public
-  protocol 'Worker'; assuming '.io'`). The known implementations stay targets as well, because `.io` does not
-  cover `.clock`, `.random`, `.mutableGlobal` or `.unsafe`.
+- **Unannotated, `public` / `open` / `package` protocol**: the effects of the call are `.unknown` and a warning
+  is emitted at the call site (`call to 'Worker.work()' dispatches through unannotated requirement of public
+  protocol 'Worker'; assuming '.unknown'`). The known implementations stay targets as well, so the report names them.
 - **Unannotated, internal / `fileprivate` / `private` protocol**: the union of the known implementations;
-  `.io` when there are none.
+  `.unknown` when there are none.
 - **A call on a concrete type** (`Idle().work()`): the callee USR is the implementation, not the
   requirement, so it reaches that implementation only and is never warned. Syntactic mode cannot see the
   receiver's type, so it matches by name; only a type-qualified call is concrete there.
 
-The access level is looked up by the protocol's simple name in the analysed files. Property and subscript
-requirements are not call-graph nodes and are not covered.
+The access level is looked up by the protocol's simple name in the analysed files. Property, subscript and initialiser
+requirements follow the same rule.
 
 ## Async code
 
@@ -121,22 +122,23 @@ not say which iterator type the loop uses). Over a standard-library sequence not
 ## Unsoundness that remains
 
 - Closed world: only files you analyse contribute implementations.
-- A framework calling back into a source conformance (`sorted()` with a user `<`, `Codable` into a
-  custom `encode(to:)`) has no edge from the call site.
+- A framework function that calls back into a source conformance in a way the callback list does not have
+  (`FrameworkCallbacks.swift`).
 - Closure parameters, local `let` closures and function references are charged where they are written, so
   index mode does not flag their calls as unknown. A local type declared in a function has no index symbols
-  either; its members count in the enclosing declaration.
+  either; its members count in the enclosing declaration and in themselves.
 - Local functions and closures have no index symbols; their effects are attributed to the enclosing
   declaration (conservative for calls, but also for functions that are never called).
-- Compiler-synthesised members of source types are pure, including synthesised `encode(to:)`.
-- Unknown framework APIs are `.io`; catalog coverage of Foundation, NIO and Postgres is partial.
+- Compiler-synthesised members of source types are pure, apart from what the derived `==`, `<`, `hash(into:)`,
+  `encode(to:)` and `init(from:)` run in the parts of the type.
+- Unknown framework APIs are `.unknown`; catalog coverage of Foundation is partial.
 
 ## Syntactic mode, for comparison
 
-Resolves by base name and labels; unions all candidates. Misses a property read of an uncatalogued
-framework API (`fm.currentDirectoryPath`) and a framework call hidden behind a source method with
-the same name and labels (`handle.write(data)` with an unrelated `Cache.write(_:)`); both are caught in
-index mode (`UnsoundnessProbes`). Function values (`let f = Date.init; f()`) are `.io`, not their effect.
+Resolves by base name and labels; unions all candidates. Misses a framework call hidden behind a source method with
+the same name and labels when nothing shows the type of the receiver (`handles.newest().write(data)` with an
+unrelated `Cache.write(_:)`); index
+mode catches it (`UnsoundnessProbes`). A member that neither the sources nor the catalog have is `.unknown`.
 
 ## Dependencies
 

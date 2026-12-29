@@ -3,7 +3,7 @@ import SwiftSyntax
 
 /// One pass over a parsed file: declarations, call sites, annotations and
 /// mutable-global declarations. No semantic information is available.
-final class Collector: SyntaxVisitor {
+final class Collector: SyntaxAnyVisitor {
     let path: String
     let converter: SourceLocationConverter
     var facts: ProgramFacts
@@ -19,14 +19,17 @@ final class Collector: SyntaxVisitor {
     var openStack: [Bool] = []
     /// Per property or subscript declaration: its accessor owner, and whether a node was pushed for it.
     var scopes: [(owner: Owner?, pushed: Bool)] = []
-    private var accessorPushed: [Bool] = []
+    var accessorPushed: [Bool] = []
     let defaultPure: Bool
     /// The file belongs to a dependency package.
     let dependency: Bool
     /// Depth of closures, blocks and accessors: declarations inside are locals, never globals.
-    private var nested = 0
+    var nested = 0
+    /// Closure literals around the current node, inside its function.
+    var closureDepth = 0
+    var depths: [Int] = []
     /// Expressions that are assignment targets or `inout` arguments.
-    private var writes: [SyntaxIdentifier: Access] = [:]
+    var writes: [SyntaxIdentifier: Access] = [:]
 
     init(
         path: String, tree: SourceFileSyntax, facts: ProgramFacts, defaultPure: Bool, dependency: Bool = false
@@ -40,6 +43,11 @@ final class Collector: SyntaxVisitor {
         super.init(viewMode: .sourceAccurate)
     }
 
+    override func visitAny(_ node: Syntax) -> SyntaxVisitorContinueKind {
+        noteUnmodelled(node)
+        return .visitChildren
+    }
+
     func loc(_ node: some SyntaxProtocol) -> SourceLoc {
         let l = converter.location(for: node.positionAfterSkippingLeadingTrivia)
         return SourceLoc(file: path, line: l.line, column: l.column)
@@ -47,34 +55,8 @@ final class Collector: SyntaxVisitor {
 
     // MARK: types
 
-    private func enter(
-        name: String, inheritance: InheritanceClauseSyntax?, isProtocol: Bool = false, declares: Bool = true,
-        writtenPath: String? = nil, modifiers: DeclModifierListSyntax = [], isStruct: Bool = false,
-        isExtension: Bool = false
-    ) {
-        let typePath = writtenPath ?? (pathStack.last.map { $0 + "." + name } ?? name)
-        typeStack.append(name)
-        pathStack.append(typePath)
-        protocolStack.append(isProtocol)
-        structStack.append(isStruct)
-        extensionStack.append(isExtension)
-        let open = modifiers.contains { ["public", "open", "package"].contains($0.name.text) }
-        openStack.append(open && (isExtension || openStack.last ?? true))
-        if declares { funcStack.last?.localTypes.insert(name) }
-        if declares { facts.typeNames.insert(name) }
-        for t in inheritance?.inheritedTypes ?? [] {
-            facts.conforms[typePath, default: []].insert(Syntactic.simpleName(t.type))
-        }
-    }
-
-    private func leave() {
-        typeStack.removeLast()
-        pathStack.removeLast()
-        protocolStack.removeLast()
-        structStack.removeLast()
-        extensionStack.removeLast()
-        openStack.removeLast()
-    }
+    /// The member being declared is `open`: its accessors can be overridden in other modules.
+    var ownerIsOpen = false
 
     override func visit(_ n: StructDeclSyntax) -> SyntaxVisitorContinueKind {
         enter(name: n.name.text, inheritance: n.inheritanceClause, modifiers: n.modifiers, isStruct: true)
@@ -83,12 +65,14 @@ final class Collector: SyntaxVisitor {
     }
     override func visitPost(_ n: StructDeclSyntax) { leave() }
     override func visit(_ n: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
+        facts.referenceTypes.insert(n.name.text)
         enter(name: n.name.text, inheritance: n.inheritanceClause, modifiers: n.modifiers)
         noteTypeAttributes(n.name.text, n.attributes)
         return .visitChildren
     }
     override func visitPost(_ n: ClassDeclSyntax) { leave() }
     override func visit(_ n: ActorDeclSyntax) -> SyntaxVisitorContinueKind {
+        facts.referenceTypes.insert(n.name.text)
         enter(name: n.name.text, inheritance: n.inheritanceClause, modifiers: n.modifiers)
         noteTypeAttributes(n.name.text, n.attributes)
         return .visitChildren
@@ -101,6 +85,7 @@ final class Collector: SyntaxVisitor {
     }
     override func visitPost(_ n: EnumDeclSyntax) { leave() }
     override func visit(_ n: ProtocolDeclSyntax) -> SyntaxVisitorContinueKind {
+        facts.protocolNames.insert(n.name.text)
         if n.modifiers.contains(where: { ["public", "open", "package"].contains($0.name.text) }) {
             if dependency {
                 facts.dependencyProtocols.insert(n.name.text)
@@ -134,6 +119,7 @@ final class Collector: SyntaxVisitor {
 
     override func visit(_ n: TypeAliasDeclSyntax) -> SyntaxVisitorContinueKind {
         facts.typeParameterNames.insert(n.name.text)
+        facts.typeAliases[n.name.text] = n.initializer.value.trimmedDescription
         if Syntactic.isFunctionType(n.initializer.value) { facts.funcAliases.insert(n.name.text) }
         return .visitChildren
     }
@@ -148,21 +134,10 @@ final class Collector: SyntaxVisitor {
 
     override func visit(_ n: EnumCaseElementSyntax) -> SyntaxVisitorContinueKind {
         facts.enumCases.insert(n.name.text)
+        let payload = n.parameterClause?.parameters.map(\.type.trimmedDescription) ?? []
+        facts.payloads[typeStack.last ?? "", default: []] += payload
         return .skipChildren
     }
-
-    private func noteTypeAttributes(_ name: String, _ attrs: AttributeListSyntax) {
-        for a in Syntactic.attributeNames(attrs) {
-            if a == "propertyWrapper" { facts.wrapperTypes.insert(name) }
-            if a == "resultBuilder" { facts.builderTypes.insert(name) }
-        }
-    }
-
-    // MARK: nodes
-
-    static let sanctuaryAttributes: Set<String> = [
-        "Pure", "Sanctuary.Pure", "Effects", "Sanctuary.Effects",
-    ]
 
     override func visit(_ n: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
         let clause = n.signature.parameterClause
@@ -176,9 +151,10 @@ final class Collector: SyntaxVisitor {
                 paramBuilders: Syntactic.builderParams(clause),
                 isStatic: n.modifiers.contains { $0.name.text == "static" || $0.name.text == "class" }))
         noteFunctionAccess(n)
+        opened(n, clause: clause, modifiers: n.modifiers, result: n.signature.returnClause?.type)
         return .visitChildren
     }
-    override func visitPost(_ n: FunctionDeclSyntax) { funcStack.removeLast() }
+    override func visitPost(_ n: FunctionDeclSyntax) { closed() }
 
     override func visit(_ n: InitializerDeclSyntax) -> SyntaxVisitorContinueKind {
         let clause = n.signature.parameterClause
@@ -190,9 +166,10 @@ final class Collector: SyntaxVisitor {
                 aliasParams: Syntactic.closureParams(clause).1,
                 paramBuilders: Syntactic.builderParams(clause)))
         noteInitializerAccess(n)
+        opened(n, clause: clause, modifiers: n.modifiers, result: nil)
         return .visitChildren
     }
-    override func visitPost(_ n: InitializerDeclSyntax) { funcStack.removeLast() }
+    override func visitPost(_ n: InitializerDeclSyntax) { closed() }
 
     override func visit(_ n: DeinitializerDeclSyntax) -> SyntaxVisitorContinueKind {
         begin(
@@ -210,9 +187,11 @@ final class Collector: SyntaxVisitor {
             let decl = n.parent?.parent?.as(VariableDeclSyntax.self)
         else {
             noteLocalClosure(n)
+            if let decl = n.parent?.parent?.as(VariableDeclSyntax.self) { noteBinding(n, in: decl) }
             scopes.append((nil, false))
             return .visitChildren
         }
+        noteBinding(n, in: decl)
         let wrappers = Syntactic.attributeNames(decl.attributes)
         if !wrappers.isEmpty {
             facts.wrappedProps.append(
@@ -227,6 +206,7 @@ final class Collector: SyntaxVisitor {
             name: id.identifier.text, params: [], paramNames: [], attrs: decl.attributes,
             runsOnRead: global || mods.contains("lazy"), at: loc(id))
         openScope(owner, block: n.accessorBlock, initializer: n.initializer != nil, at: id)
+        noteOwner(modifiers: decl.modifiers, of: n)
         return .visitChildren
     }
     override func visitPost(_ n: PatternBindingSyntax) { closeScope() }
@@ -240,8 +220,10 @@ final class Collector: SyntaxVisitor {
         let owner = Owner(
             name: "subscript", params: Syntactic.subscriptParams(clause),
             paramNames: Syntactic.paramNames(clause), attrs: n.attributes, runsOnRead: false,
-            at: loc(n.subscriptKeyword))
+            at: loc(n.subscriptKeyword), closureParams: Syntactic.closureParams(clause).0,
+            aliasParams: Syntactic.closureParams(clause).1)
         openScope(owner, block: n.accessorBlock, initializer: false, at: n.subscriptKeyword)
+        noteOwner(modifiers: n.modifiers, of: n)
         return .visitChildren
     }
     override func visitPost(_ n: SubscriptDeclSyntax) { closeScope() }
@@ -258,6 +240,12 @@ final class Collector: SyntaxVisitor {
             pushed = true
         }
         accessorPushed.append(pushed)
+        if pushed, let f = funcStack.last {
+            f.region = region(of: n)
+            let words = n.modifiers.map(\.name.text)
+            f.isMutating = words.contains("mutating") || (f.kind != .getter && !words.contains("nonmutating"))
+            f.isOpenMember = ownerIsOpen
+        }
         return .visitChildren
     }
     override func visitPost(_ n: AccessorDeclSyntax) {
@@ -270,6 +258,7 @@ final class Collector: SyntaxVisitor {
     override func visit(_ n: VariableDeclSyntax) -> SyntaxVisitorContinueKind {
         let isLet = n.bindingSpecifier.tokenKind == .keyword(.let)
         let mods = n.modifiers
+        noteStateVars(n)
         let isStatic = mods.contains { $0.name.text == "static" || $0.name.text == "class" }
         let unsafeIso = mods.contains { $0.name.text == "nonisolated" && $0.detail?.detail.text == "unsafe" }
         // A task-local is scoped to a task, not shared: it is not a mutable global.
@@ -290,21 +279,16 @@ final class Collector: SyntaxVisitor {
         return .visitChildren
     }
 
-    static func isStored(_ block: AccessorBlockSyntax?) -> Bool {
-        guard let block else { return true }
-        switch block.accessors {
-        case .getter: return false
-        case .accessors(let list):
-            return list.contains { ["willSet", "didSet"].contains($0.accessorSpecifier.text) }
-        }
-    }
-
     override func visit(_ n: ClosureExprSyntax) -> SyntaxVisitorContinueKind {
         nested += 1
+        closureDepth += 1
         noteClosureLiteral(n)
         return .visitChildren
     }
-    override func visitPost(_ n: ClosureExprSyntax) { nested -= 1 }
+    override func visitPost(_ n: ClosureExprSyntax) {
+        nested -= 1
+        closureDepth -= 1
+    }
     override func visit(_ n: CodeBlockSyntax) -> SyntaxVisitorContinueKind {
         nested += 1
         return .visitChildren
@@ -330,99 +314,42 @@ final class Collector: SyntaxVisitor {
 
     // MARK: references and calls
 
-    override func visit(_ n: SequenceExprSyntax) -> SyntaxVisitorContinueKind {
-        let items = Array(n.elements)
-        for (i, e) in items.enumerated() where i > 0 {
-            if e.is(AssignmentExprSyntax.self) {
-                writes[items[i - 1].id] = .write
-                noteAssignment(target: items[i - 1], items: items, at: i)
-            } else if let b = e.as(BinaryOperatorExprSyntax.self),
-                Syntactic.compoundAssignments.contains(b.operator.text)
-            {
-                writes[items[i - 1].id] = .readWrite
-            }
-        }
-        return .visitChildren
-    }
+    override func visit(_ n: SequenceExprSyntax) -> SyntaxVisitorContinueKind { sequence(n) }
 
     override func visit(_ n: InOutExprSyntax) -> SyntaxVisitorContinueKind {
         writes[n.expression.id] = .readWrite
+        noteReferenceWrite(n.expression)
         return .visitChildren
     }
 
-    override func visit(_ n: DeclReferenceExprSyntax) -> SyntaxVisitorContinueKind {
-        if Syntactic.inIfConfigCondition(n) { return .skipChildren }
-        if let m = n.parent?.as(MemberAccessExprSyntax.self), m.declName.id == n.id { return .visitChildren }
-        guard let f = funcStack.last else { return .visitChildren }
-        let name = n.baseName.text
-        f.identRefs.append((name, loc(n)))
-        if !Syntactic.isCallee(n), !Syntactic.inAttribute(n), Syntactic.isValuePosition(n) {
-            addValueRef(n, name: name, in: f)
-        }
-        if !Syntactic.isCallee(n), n.argumentNames == nil, !Syntactic.inAttribute(n) {
-            f.propRefs.append(
-                PropRef(
-                    loc: loc(n), name: name, qualifier: nil, access: writes[n.id] ?? .read, display: name,
-                    labels: nil, bare: true))
-        }
-        return .visitChildren
-    }
+    override func visit(_ n: DeclReferenceExprSyntax) -> SyntaxVisitorContinueKind { reference(n) }
 
-    override func visit(_ n: MemberAccessExprSyntax) -> SyntaxVisitorContinueKind {
-        if Syntactic.inIfConfigCondition(n) { return .skipChildren }
-        guard let f = funcStack.last, !Syntactic.inAttribute(n) else { return .visitChildren }
-        let name = n.declName.baseName.text
-        let q = Syntactic.qualifierName(n.base)
-        if let q { f.memberRefs.append((q, name, loc(n.declName))) }
-        if !Syntactic.isCallee(n) {
-            // Plain property reference, e.g. `Date.now`: the catalog or a source accessor may know it.
-            let display = q.map { "\($0).\(name)" } ?? ".\(name)"
-            f.calls.append(
-                CallSite(
-                    loc: loc(n.declName), kind: .member, qualifier: q, name: name, labels: nil,
-                    display: display, valueRef: Syntactic.isValuePosition(n),
-                    refLabels: n.declName.argumentNames.map { Array($0.arguments.map { $0.name.text }) }))
-            f.propRefs.append(
-                PropRef(
-                    loc: loc(n.declName), name: name, qualifier: q, access: writes[n.id] ?? .read,
-                    display: display, labels: nil))
-        }
-        return .visitChildren
-    }
+    override func visit(_ n: MemberAccessExprSyntax) -> SyntaxVisitorContinueKind { member(n) }
 
     /// `\.name` reads the property: its getter runs wherever the key path is applied. The key path is
     /// charged here, where it is written, as a function value is.
-    override func visit(_ n: KeyPathExprSyntax) -> SyntaxVisitorContinueKind {
-        guard let f = funcStack.last else { return .visitChildren }
-        var root = n.root.map { Syntactic.simpleName($0) }
-        for c in n.components {
-            if let p = c.component.as(KeyPathPropertyComponentSyntax.self) {
-                let name = p.declName.baseName.text
-                f.propRefs.append(
-                    PropRef(
-                        loc: loc(p), name: name, qualifier: root, access: .read, display: "\\.\(name)",
-                        labels: nil))
-            } else if c.component.is(KeyPathSubscriptComponentSyntax.self) {
-                f.propRefs.append(
-                    PropRef(
-                        loc: loc(c), name: "subscript", qualifier: nil, access: .read,
-                        display: "\\.subscript",
-                        labels: ["_"]))
-            }
-            root = nil
+    override func visit(_ n: KeyPathExprSyntax) -> SyntaxVisitorContinueKind { keyPath(n) }
+
+    override func visit(_ n: SubscriptCallExprSyntax) -> SyntaxVisitorContinueKind { subscriptCall(n) }
+
+    /// `(low: Int, high: Int)` and `(low: 1, high: 2)`: reading a tuple element runs nothing.
+    override func visit(_ n: TupleTypeElementSyntax) -> SyntaxVisitorContinueKind {
+        if let name = n.firstName { facts.memberNames.insert(name.text) }
+        return .visitChildren
+    }
+    override func visit(_ n: LabeledExprSyntax) -> SyntaxVisitorContinueKind {
+        if let label = n.label, n.parent?.parent?.is(TupleExprSyntax.self) == true {
+            facts.memberNames.insert(label.text)
         }
         return .visitChildren
     }
 
-    override func visit(_ n: SubscriptCallExprSyntax) -> SyntaxVisitorContinueKind {
-        guard let f = funcStack.last else { return .visitChildren }
-        var labels = n.arguments.map { $0.label?.text ?? "_" }
-        if n.trailingClosure != nil { labels.append("*") }
-        f.propRefs.append(
-            PropRef(
-                loc: loc(n.leftSquare), name: "subscript",
-                qualifier: Syntactic.qualifierName(n.calledExpression), access: writes[n.id] ?? .read,
-                display: "subscript" + Syntactic.signature(labels), labels: labels))
+    /// Named captures (`(?<year>...)`) are elements of the match's output tuple.
+    override func visit(_ n: RegexLiteralExprSyntax) -> SyntaxVisitorContinueKind {
+        for part in n.regex.text.split(separator: "(?<").dropFirst() {
+            let name = part.prefix { $0.isLetter || $0.isNumber || $0 == "_" }
+            if !name.isEmpty { facts.memberNames.insert(String(name)) }
+        }
         return .visitChildren
     }
 
@@ -440,20 +367,85 @@ final class Collector: SyntaxVisitor {
     }
 
     override func visit(_ n: ExpressionSegmentSyntax) -> SyntaxVisitorContinueKind {
-        if let f = funcStack.last { addCallback(.description, "string interpolation", at: n, in: f) }
+        if let f = funcStack.last {
+            addCallback(.description, "string interpolation", at: n, in: f)
+            for e in n.expressions { f.orderedUses.append((Syntactic.shape(e.expression), loc(e))) }
+            addImplicitCall(
+                "appendInterpolation", n.expressions.map { $0.label?.text ?? "_" }, "string interpolation",
+                at: n,
+                in: f)
+        }
         return .visitChildren
+    }
+
+    override func visit(_ n: MacroExpansionExprSyntax) -> SyntaxVisitorContinueKind {
+        noteMacro(n.macroName, at: n)
+        return .visitChildren
+    }
+
+    override func visit(_ n: MacroExpansionDeclSyntax) -> SyntaxVisitorContinueKind {
+        noteMacro(n.macroName, at: n)
+        return .visitChildren
+    }
+
+    /// `case pattern:` compares with `~=`.
+    override func visit(_ n: ExpressionPatternSyntax) -> SyntaxVisitorContinueKind {
+        if let f = funcStack.last {
+            f.calls.append(
+                CallSite(
+                    loc: loc(n), kind: .op, qualifier: nil, name: "~=", labels: ["_", "_"], display: "~=",
+                    sourceOnly: true, args: [value(n.expression)]))
+        }
+        return .visitChildren
+    }
+
+    /// `if let x = e`: `x` has the type of `e` and cannot be assigned to.
+    override func visit(_ n: OptionalBindingConditionSyntax) -> SyntaxVisitorContinueKind {
+        if let f = funcStack.last, let id = n.pattern.as(IdentifierPatternSyntax.self) {
+            let name = id.identifier.text
+            f.bindings[name, default: []].append(
+                n.initializer.map { Syntactic.shape($0.value) } ?? .name(name))
+            if n.bindingSpecifier.tokenKind == .keyword(.let) { f.constants.insert(name) }
+        }
+        return .visitChildren
+    }
+
+    private func literal(_ label: String, at n: some SyntaxProtocol) -> SyntaxVisitorContinueKind {
+        if let f = funcStack.last { addImplicitCall("init", [label], "literal", at: n, in: f) }
+        return .visitChildren
+    }
+    override func visit(_ n: IntegerLiteralExprSyntax) -> SyntaxVisitorContinueKind {
+        literal("integerLiteral", at: n)
+    }
+    override func visit(_ n: FloatLiteralExprSyntax) -> SyntaxVisitorContinueKind {
+        literal("floatLiteral", at: n)
+    }
+    override func visit(_ n: BooleanLiteralExprSyntax) -> SyntaxVisitorContinueKind {
+        literal("booleanLiteral", at: n)
+    }
+    override func visit(_ n: NilLiteralExprSyntax) -> SyntaxVisitorContinueKind {
+        literal("nilLiteral", at: n)
+    }
+    override func visit(_ n: ArrayExprSyntax) -> SyntaxVisitorContinueKind {
+        // The literal may be a set, which hashes its elements.
+        if let f = funcStack.last { addCallback(.hashing, "array literal", at: n, in: f) }
+        return literal("arrayLiteral", at: n)
+    }
+    override func visit(_ n: StringLiteralExprSyntax) -> SyntaxVisitorContinueKind {
+        literal(n.segments.count > 1 ? "stringInterpolation" : "stringLiteral", at: n)
     }
 
     /// A dictionary literal hashes its keys.
     override func visit(_ n: DictionaryExprSyntax) -> SyntaxVisitorContinueKind {
         if let f = funcStack.last { addCallback(.hashing, "dictionary literal", at: n, in: f) }
-        return .visitChildren
+        return literal("dictionaryLiteral", at: n)
     }
 
     /// `for await x in s` runs `s.makeAsyncIterator()` and `iterator.next()`, which the syntax does not show.
     /// A source conformance's methods are candidates; the standard library's are pure.
     override func visit(_ n: ForStmtSyntax) -> SyntaxVisitorContinueKind {
         guard let f = funcStack.last else { return .visitChildren }
+        noteLoop(n, in: f)
         guard n.awaitKeyword != nil else {
             addCallback(.iteration, "for in (makeIterator(), next())", at: n.inKeyword, in: f)
             return .visitChildren
@@ -476,7 +468,11 @@ final class Collector: SyntaxVisitor {
             facts.effectDeclLocs[decl.name] = loc(n)
             return .visitChildren
         }
-        if let f = funcStack.last { record(call: n, in: f) }
+        if let f = funcStack.last {
+            record(call: n, in: f)
+            noteTaskGroup(n, in: f)
+            noteOrder(of: n)
+        }
         return .visitChildren
     }
 }

@@ -30,7 +30,7 @@ struct Account {
 func makesAccount() -> Account { Account(id: 1) }  // expect: pure
 
 struct Rate: Hashable, Codable, Sendable { var bp: Int }
-func hashesRate(_ r: Rate) -> Int { r.hashValue }  // expect: pure
+func hashesRate(_ r: Rate) -> Int { r.hashValue }  // expect: nondeterministic
 func decodesRate(_ d: Data) throws -> Rate { try JSONDecoder().decode(Rate.self, from: d) }  // expect: pure
 func rateSet(_ rs: [Rate]) -> Set<Rate> { Set(rs) }  // expect: pure
 
@@ -99,7 +99,7 @@ func makesResource() -> Resource { Resource() }  // expect: log
 final class Owner {
     weak var peer: Owner?
     var callback: (() -> Void)?
-    func attach() { callback = { [weak self] in _ = self?.peer } }  // expect: pure
+    func attach() { callback = { [weak self] in _ = self?.peer } }  // expect: sharedState
 }
 
 final class Config {
@@ -109,10 +109,10 @@ final class Config {
     var level = 1
     lazy var born: Int = Int(Date().timeIntervalSince1970)
 }
-func readsShared() -> Int { Config.shared.level }  // expect: pure
+func readsShared() -> Int { Config.shared.level }  // expect: sharedState
 func readsStamp() -> Int { Config.stamp }  // expect: clock
 func bumpsCounter() { Config.counter += 1 }  // expect: mutableGlobal
-func readsLazy(_ c: Config) -> Int { c.born }  // expect: clock
+func readsLazy(_ c: Config) -> Int { c.born }  // expect: clock, sharedState
 
 enum Oops: Error { case bad }
 func typed(_ x: Int) throws(Oops) -> Int {  // expect: pure
@@ -135,7 +135,7 @@ struct Adder {
         return base + n
     }
 }
-func callsAdder(_ a: Adder) -> Int { a(3) }  // expect[index]: clock; expect[syntactic]: clock, unknown
+func callsAdder(_ a: Adder) -> Int { a(3) }  // expect: clock
 
 func localType() -> Int {  // expect: clock
     struct Local { func now() -> Int { Int(Date().timeIntervalSince1970) } }

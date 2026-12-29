@@ -51,8 +51,8 @@ enum FrameworkCallbacks {
         .iteration: [
             "map", "flatMap", "compactMap", "filter", "reduce", "forEach", "allSatisfy", "first",
             "enumerated",
-            "joined", "Array", "Set", "Dictionary", "contains", "prefix", "dropFirst", "zip", "sorted", "min",
-            "max", "reversed", "lazy", "makeIterator",
+            "joined", "Array", "Set", "Dictionary", "contains", "prefix", "dropFirst", "sorted", "min",
+            "max", "reversed", "lazy", "makeIterator", "+", "+=", "append", "zip",
         ],
         .description: ["print", "debugPrint", "dump", "describing", "reflecting", "appendInterpolation"],
     ]
@@ -161,11 +161,18 @@ extension Solver {
         let name = base == "init" ? owner : base
         let standard = ["Swift", "Foundation", "FoundationEssentials", "_StringProcessing", "_Concurrency"]
         let inStandard = standard.contains(qn.components.first ?? "")
+        var kinds = FrameworkCallbacks.kinds(named: name, labels: labels)
+        // A generic toolchain function that takes any sequence runs the iterator of a source one, whatever its name
+        // (`Array(source)`, `[0] + source`).
+        if inStandard, !kinds.contains(.iteration), FrameworkCallbacks.takesSequence(qn.detail) {
+            kinds.append(.iteration)
+        }
         var seen: Set<Int> = []
         var out: [FuncInfo] = []
-        for k in FrameworkCallbacks.kinds(named: name, labels: labels)
+        for k in kinds
         where (inStandard || k == .encoding || k == .decoding)
             && indexTriggers(k, name: name, owner: owner, qualified: qn)
+            && !(k == .iteration && iteratesStandardCollection(o))
         {
             for n in narrowed(callbackTargets(k, from: f), kind: k, decodes: decodes)
             where seen.insert(n.id).inserted { out.append(n) }
@@ -175,7 +182,23 @@ extension Solver {
     }
 }
 
+extension FrameworkCallbacks {
+    /// Whether the demangled signature has a parameter constrained to a sequence.
+    static func takesSequence(_ demangled: String) -> Bool {
+        ["Sequence", "Collection", "IteratorProtocol"].contains { demangled.contains(": Swift.\($0)") }
+    }
+}
+
 extension Solver {
+    /// The receiver is one of the standard library's own collections, whose iterators run no source code.
+    private func iteratesStandardCollection(_ o: IndexOcc) -> Bool {
+        o.relations.contains { r in
+            r.roles.contains(.receivedBy)
+                && (["s:Sa", "s:Sh", "s:SD", "s:SS", "s:Ss", "s:SN", "s:Sn"].contains(r.usr)
+                    || Self.isUnorderedUSR(r.usr))
+        }
+    }
+
     /// Types of the toolchain whose `init(from:)` is known not to call back into source.
     static let toolchainDecodables: Set<String> = [
         "String", "Bool", "Int", "Int8", "Int16", "Int32", "Int64", "UInt", "UInt8", "UInt16", "UInt32",
@@ -204,7 +227,9 @@ extension Solver {
         _ k: CallbackKind, name: String, owner: String, qualified qn: QualifiedName
     ) -> Bool {
         switch k {
-        case .iteration: return owner == "Sequence" && name != "makeIterator"
+        case .iteration:
+            return (owner == "Sequence" && name != "makeIterator")
+                || FrameworkCallbacks.takesSequence(qn.detail)
         case .equality, .ordering, .hashing:
             if qn.comparesMetatypes { return false }
             if Self.scalarOwners.contains(qn.components.dropFirst().first ?? "") { return false }

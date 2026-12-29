@@ -108,13 +108,13 @@ func asyncValue() async -> Int { 1 }
 actor Ledger {
     var total = 0
 
-    @Pure
+    @Effects(.sharedState)
     func doubled() -> Int {
         let t = total
         return t * 2
     }
 
-    @Pure
+    @Effects(.sharedState)
     func add(_ n: Int) {
         total += n
     }
@@ -191,7 +191,7 @@ func pairs() async -> Int {
     return both
 }
 
-@Pure
+@Effects(.sharedState)
 func readsActor(_ l: Ledger) async -> Int {
     await l.add(1)
     let d = await l.doubled()

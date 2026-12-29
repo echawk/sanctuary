@@ -29,11 +29,15 @@ struct Owner {
     var attrs: AttributeListSyntax
     var runsOnRead: Bool
     var at: SourceLoc
+    /// Parameters of a subscript that are functions, as for a function declaration.
+    var closureParams: Set<String> = []
+    var aliasParams: [String: String] = [:]
 
     func spec(_ kind: FuncKind, accessor: String, at loc: SourceLoc) -> NodeSpec {
         NodeSpec(
             name: name, kind: kind, loc: loc, hasBody: true, params: params,
-            paramNames: paramNames + ["newValue", "oldValue"], attrs: [attrs], accessor: accessor,
+            paramNames: paramNames + ["newValue", "oldValue"], attrs: [attrs], closureParams: closureParams,
+            aliasParams: aliasParams, accessor: accessor,
             runsOnRead: runsOnRead, ownerLoc: at)
     }
 }
@@ -51,6 +55,13 @@ enum Syntactic {
         if let b = base.as(MemberAccessExprSyntax.self), b.base != nil { return b.declName.baseName.text }
         return nil
     }
+
+    /// Operators of the standard library that take no function.
+    static let standardOperators = compoundAssignments.union([
+        "+", "-", "*", "/", "%", "&+", "&-", "&*", "&", "|", "^", "<<", ">>", "&<<", "&>>", "==", "!=", "===",
+        "!==",
+        "<", "<=", ">", ">=", "&&", "||", "...", "..<", "~=", "??", "!", "~", "->", "=",
+    ])
 
     static let compoundAssignments: Set<String> = [
         "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "&+=", "&-=", "&*=", "??=",
@@ -73,10 +84,17 @@ enum Syntactic {
         return s
     }
 
+    /// The types an inheritance clause names: `P` and `Q` of `@MainActor P & Q`.
+    static func namedTypes(_ t: TypeSyntax) -> [String] {
+        if let a = t.as(AttributedTypeSyntax.self) { return namedTypes(a.baseType) }
+        if let c = t.as(CompositionTypeSyntax.self) { return c.elements.flatMap { namedTypes($0.type) } }
+        return [simpleName(t)]
+    }
+
     /// Operator functions have implicitly unlabeled parameters.
     static func isOperatorName(_ name: String) -> Bool {
         guard let c = name.first else { return false }
-        return !(c.isLetter || c == "_")
+        return !(c.isLetter || c == "_" || c == "$" || c == "`")
     }
 
     static func paramInfos(_ clause: FunctionParameterClauseSyntax, unlabeled: Bool = false) -> [ParamInfo] {
@@ -126,6 +144,7 @@ enum Syntactic {
     static func qualifierName(_ e: ExprSyntax?) -> String? {
         guard let e else { return nil }
         if let d = e.as(DeclReferenceExprSyntax.self), d.argumentNames == nil { return d.baseName.text }
+        if e.is(SuperExprSyntax.self) { return "super" }
         if let g = e.as(GenericSpecializationExprSyntax.self) { return qualifierName(g.expression) }
         if let m = e.as(MemberAccessExprSyntax.self), let b = qualifierName(m.base),
             b.first?.isUppercase == true,
@@ -161,6 +180,12 @@ enum Syntactic {
         return callee
     }
 
+    /// `f?()` and `x.first!()`: what is called is the value inside an optional.
+    static func callsValue(_ n: FunctionCallExprSyntax) -> Bool {
+        n.calledExpression.is(OptionalChainingExprSyntax.self)
+            || n.calledExpression.is(ForceUnwrapExprSyntax.self)
+    }
+
     /// The effect declaration `Effect("weather", implies: [.net])`, if `n` is one.
     static func effectDeclaration(_ n: FunctionCallExprSyntax) -> (name: String, implies: [String])? {
         guard let d = n.calledExpression.as(DeclReferenceExprSyntax.self), d.baseName.text == "Effect",
@@ -175,6 +200,25 @@ enum Syntactic {
             }
         }
         return (first.segments.trimmedDescription, implies)
+    }
+}
+
+extension Syntactic {
+    /// Whether a key path is only read where it is written: `map(\.name)`, `sorted(by: \.name)` and `x[keyPath: \.a]`
+    /// as a value. Anywhere else it may be a `WritableKeyPath` that something writes through later.
+    static func readsOnly(_ n: KeyPathExprSyntax) -> Bool {
+        guard let arg = n.parent?.as(LabeledExprSyntax.self), let list = arg.parent else { return false }
+        if let call = list.parent?.as(FunctionCallExprSyntax.self) {
+            guard let m = unwrappedCallee(call).as(MemberAccessExprSyntax.self) else { return false }
+            return Catalog.pureMembers.contains(m.declName.baseName.text)
+        }
+        guard let sub = list.parent?.as(SubscriptCallExprSyntax.self) else { return false }
+        if sub.parent?.is(InOutExprSyntax.self) == true { return false }
+        guard let seq = enclosingSequence(sub) else { return true }
+        let items = Array(seq.elements)
+        guard let i = items.firstIndex(where: { $0.id == sub.id }), i + 1 < items.count else { return true }
+        if items[i + 1].is(AssignmentExprSyntax.self) { return false }
+        return !compoundAssignments.contains(items[i + 1].trimmedDescription)
     }
 }
 
@@ -224,19 +268,37 @@ extension Syntactic {
             || x.is(MemberAccessExprSyntax.self) || x.is(KeyPathExprSyntax.self)
     }
 
+    /// The operator sequence `n` is an operand of (`a = n`, `n ?? b`).
+    static func enclosingSequence(_ n: some ExprSyntaxProtocol) -> SequenceExprSyntax? {
+        n.parent?.as(ExprListSyntax.self)?.parent?.as(SequenceExprSyntax.self)
+    }
+
     /// Whether `n` is an operand whose value flows somewhere: an argument, an initialiser, a returned or
     /// assigned value, an array element or a branch of `?:`. Only there is a bare name a function value.
     static func isValuePosition(_ n: some ExprSyntaxProtocol) -> Bool {
         guard let p = n.parent else { return false }
+        // The value of a body or branch (`{ noisy }`), of a conversion or of an unfolded `?:`.
+        if p.is(CodeBlockItemSyntax.self) || p.is(UnresolvedTernaryExprSyntax.self)
+            || p.is(TryExprSyntax.self)
+            || p.is(AwaitExprSyntax.self) || p.is(AsExprSyntax.self) || p.is(YieldStmtSyntax.self)
+        {
+            return true
+        }
         if p.is(LabeledExprSyntax.self) || p.is(InitializerClauseSyntax.self) || p.is(ReturnStmtSyntax.self)
             || p.is(ArrayElementSyntax.self) || p.is(DictionaryElementSyntax.self)
         {
             return true
         }
         if let t = p.as(TernaryExprSyntax.self) { return t.condition.id != n.id }
-        if let s = p.as(SequenceExprSyntax.self) {
+        if let s = enclosingSequence(n) {
             let items = Array(s.elements)
-            guard let i = items.firstIndex(where: { $0.id == n.id }), i > 0 else { return false }
+            guard let i = items.firstIndex(where: { $0.id == n.id }) else { return false }
+            if items.contains(where: { $0.is(UnresolvedAsExprSyntax.self) }) { return true }
+            // A function can be the operand of an operator the sources declare (`load >>> parse`).
+            let around = [i - 1, i + 1].filter { items.indices.contains($0) }.map { items[$0] }
+            let operators = around.compactMap { $0.as(BinaryOperatorExprSyntax.self)?.operator.text }
+            if operators.contains(where: { !standardOperators.contains($0) }) { return true }
+            guard i > 0 else { return false }
             return items[i - 1].is(AssignmentExprSyntax.self) || items[i - 1].is(TernaryExprSyntax.self)
                 || items[i - 1].as(BinaryOperatorExprSyntax.self)?.operator.text == "??"
         }

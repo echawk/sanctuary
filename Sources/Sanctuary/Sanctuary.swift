@@ -23,7 +23,12 @@ public struct Effect: Sendable, Hashable {
     public static let log = Effect("log", implies: [.io])
     public static let clock = Effect("clock")
     public static let random = Effect("random")
-    public static let mutableGlobal = Effect("mutableGlobal")
+    /// A result that changes between runs on the same input: the order of a `Set` or `Dictionary`, a hash value.
+    public static let nondeterministic = Effect("nondeterministic", implies: [.random])
+    /// State behind a reference that other code can also reach: a `var` of a class or actor, an atomic, a captured variable.
+    public static let sharedState = Effect("sharedState")
+    /// A global or static `var`, the shared state every function can reach.
+    public static let mutableGlobal = Effect("mutableGlobal", implies: [.sharedState])
     public static let unsafe = Effect("unsafe")
     /// Umbrella: fs, net, db, env and log each imply it, so `@Effects(.io)` permits them all.
     public static let io = Effect("io")

@@ -8,6 +8,8 @@ struct IndexState {
     var usrNodes: [String: [FuncInfo]] = [:]
     /// Property or subscript USR -> its accessor and initialiser nodes.
     var ownerNodes: [String: [FuncInfo]] = [:]
+    /// Properties whose every access has an effect (`ProgramFacts.stateVars`), by USR.
+    var stateVars: [String: [StateVar]] = [:]
     /// USRs of mutable global and static stored properties declared in the sources.
     var mutableVars: Set<String> = []
     var names: [String: QualifiedName] = [:]
@@ -15,6 +17,12 @@ struct IndexState {
     var occurrencesUnattributed = 0
     /// Nodes whose definition the index recorded.
     var matched: Set<Int> = []
+    /// Functions without a symbol of their own, because they are declared inside another function, by file.
+    var localMembers: [String: [FuncInfo]] = [:]
+    /// Where `super.init` is called, and the type that `T.init(...)` names.
+    var superCalls: Set<LocKey> = []
+    var selfCalls: Set<LocKey> = []
+    var madeTypes: [LocKey: String] = [:]
     /// `#if` clauses with no occurrence in the store: branches the compiler did not build.
     var inactive: [String: [SourceRegion]] = [:]
     /// Nodes the index has no definition for, by qualified name: the twin in another `#if` branch of a node
@@ -72,9 +80,22 @@ struct ExternalState {
 /// container by the index (`calledBy` or `containedBy`), then resolved by USR: source callees become
 /// nodes (with overriders and conformances), others are looked up in the catalog by qualified name.
 extension Solver {
-    private enum Use {
+    enum Use {
         case call
         case property(Access)
+    }
+
+    /// The functions an occurrence counts in.
+    private func owners(of o: IndexOcc, at key: LocKey, _ containers: [String: [FuncInfo]]) -> [FuncInfo] {
+        var fs = containers[container(of: o) ?? ""] ?? []
+        if fs.isEmpty {
+            indexState.occurrencesUnattributed += 1
+            // The index names no container the sources define: the code still sits in some function's text.
+            fs = lexicalOwner(of: key).map { [$0] } ?? []
+        }
+        // The index has no symbols for the members of a type declared inside a function: their code counts in the
+        // enclosing function, and in the member itself.
+        return fs + localMembers(at: key).filter { m in !fs.contains { $0 === m } }
     }
 
     func collectIndexed(_ ix: IndexData) {
@@ -95,11 +116,7 @@ extension Solver {
             let hasStorageUse = occs.contains { $0.isStorage && !$0.roles.isDisjoint(with: [.read, .write]) }
             for o in occs {
                 guard let use = classify(o, hasStorageUse: hasStorageUse) else { continue }
-                guard let fs = containers[container(of: o) ?? ""], !fs.isEmpty else {
-                    indexState.occurrencesUnattributed += 1
-                    continue
-                }
-                for f in fs where f.hasBody {
+                for f in owners(of: o, at: key, containers) where f.hasBody {
                     enter(f)
                     add(o, use, at: key, in: f, ix)
                 }
@@ -111,8 +128,26 @@ extension Solver {
             addConstructionEdge(f)
             collectFunctionValueCalls(f, ix)
             collectInactive(f)
+            collectSyntaxOnly(f)
+            collectLoops(f, ix)
+            collectUnindexed(f, ix)
+            for site in f.calls where site.sourceOnly && ["appendInterpolation", "~="].contains(site.name) {
+                collectCall(site, in: f)
+            }
             collectProjected(f)
         }
+    }
+
+    private func localMembers(at key: LocKey) -> [FuncInfo] {
+        let at = SourceLoc(file: key.file, line: key.line, column: key.column)
+        return (indexState.localMembers[key.file] ?? []).filter { $0.region?.contains(at) ?? false }
+    }
+
+    /// The innermost function whose source text holds `key`.
+    private func lexicalOwner(of key: LocKey) -> FuncInfo? {
+        let at = SourceLoc(file: key.file, line: key.line, column: key.column)
+        let around = facts.funcs.filter { $0.hasBody && ($0.region?.contains(at) ?? false) }
+        return around.max { ($0.loc.line, $0.loc.column) < ($1.loc.line, $1.loc.column) }
     }
 
     /// The declaration an occurrence sits in, as the index records it.
@@ -135,93 +170,32 @@ extension Solver {
             }
         }
         let typeUSRs = ix.definitions.keys.filter { ix.typeKinds.contains($0) }
+        let plain = typeUSRs.filter { !facts.macroTypes.contains(ix.names[$0] ?? "") }
         indexState.synthesized = Set(
-            external.keys.filter { u in typeUSRs.contains { u != $0 && u.hasPrefix($0) } })
+            external.filter { u, name in
+                Self.isSynthesized(name) && plain.contains { u != $0 && u.hasPrefix($0) }
+            }.keys)
         for u in indexState.synthesized { external[u] = nil }
         indexState.names = QualifiedNames.resolve(external, scratch: ix.scratch, cModules: ix.cModules)
     }
 
-    // MARK: preparation
-
-    /// Maps property USRs to their wrappers, and the places where `$name` is written.
-    private func prepareWrappers(_ ix: IndexData) {
-        for f in facts.funcs {
-            for r in f.propRefs where r.name.hasPrefix("$") {
-                // The index records the name after the `$`.
-                indexState.projectedLocs.insert(LocKey(r.loc))
-                indexState.projectedLocs.insert(
-                    LocKey(file: r.loc.file, line: r.loc.line, column: r.loc.column + 1))
-            }
-        }
-        for w in facts.wrappedProps where indexState.files.contains(w.loc.file) {
-            for o in ix.occurrences[LocKey(w.loc)] ?? [] where o.isDefinition && o.isStorageLike {
-                indexState.wrappedUSRs[o.usr, default: []].append(w)
-            }
-        }
-    }
-
-    private func prepareIndex(_ ix: IndexData) {
-        indexState.files = Set(ix.occurrences.keys.map(\.file))
-        for f in facts.funcs where indexState.files.contains(f.loc.file) {
-            for o in ix.occurrences[LocKey(f.defLoc ?? f.loc)] ?? []
-            where o.isDefinition || o.roles.contains(.declaration) {
-                if defines(f, o) {
-                    indexState.usrNodes[o.usr, default: []].append(f)
-                    indexState.matched.insert(f.id)
-                }
-            }
-            if let owner = f.ownerLoc {
-                for o in ix.occurrences[LocKey(owner)] ?? [] where o.isDefinition && o.isStorageLike {
-                    indexState.ownerNodes[o.usr, default: []].append(f)
-                    indexState.matched.insert(f.id)
-                }
-            }
-        }
-        findInactiveBranches(ix)
-        prepareWrappers(ix)
-        for f in facts.funcs
-        where f.hasBody && f.parent == nil && indexState.files.contains(f.loc.file)
-            && !indexState.matched.contains(f.id)
-        {
-            indexState.twins[f.qualifiedName, default: []].append(f)
-        }
-        for l in facts.mutableVarLocs {
-            for o in ix.occurrences[LocKey(l)] ?? [] where o.isDefinition && o.isStorage {
-                indexState.mutableVars.insert(o.usr)
-            }
-        }
-    }
-
-    /// Whether the definition occurrence `o` at the node's location is that node.
-    private func defines(_ f: FuncInfo, _ o: IndexOcc) -> Bool {
-        switch f.kind {
-        case .function, .requirement: return o.isCallable && o.kind != .constructor && o.kind != .destructor
-        case .initializer: return o.kind == .constructor
-        case .deinitializer: return o.kind == .destructor
-        case .getter: return o.subKind == .accessorGetter
-        case .setter: return o.subKind == .accessorSetter
-        case .observer: return o.subKind == .swiftAccessorWillSet || o.subKind == .swiftAccessorDidSet
-        case .propertyInit: return o.isStorageLike
-        case .closureValue: return false
-        }
-    }
-
-    private func classify(_ o: IndexOcc, hasStorageUse: Bool) -> Use? {
-        if o.isDefinition || o.roles.contains(.declaration) { return nil }
-        if o.isAccessor { return hasStorageUse || !o.roles.contains(.call) ? nil : .property(.read) }
-        if o.isCallable { return o.roles.isDisjoint(with: [.call, .reference]) ? nil : .call }
-        if o.isStorageLike, !o.isLocal {
-            let w = o.roles.contains(.write)
-            let r = o.roles.contains(.read)
-            if w || r { return .property(w && r ? .readWrite : (w ? .write : .read)) }
-            return o.roles.contains(.reference) ? .property(.read) : nil
-        }
-        return nil
+    /// Members the compiler writes for a source type. Any other member of a source type that no source file defines
+    /// comes from a macro's expansion, which the analysis does not read, so it stays an unknown callee.
+    private static func isSynthesized(_ name: String) -> Bool {
+        let base = QualifiedNames.baseName(of: name)
+        let known: Set<String> = [
+            "rawValue", "allCases", "hashValue", "hash", "encode", "==", "stringValue", "intValue", "init",
+            "unownedExecutor", "deinit", "id", "shared", "access", "withMutation", "wrappedValue",
+            "projectedValue",
+            "description", "debugDescription",
+        ]
+        // `__derived_struct_equals`, `__derived_enum_less_than`: the operators of a derived conformance.
+        return known.contains(base) || base.hasPrefix("$") || base.hasPrefix("__derived_")
     }
 
     // MARK: edges
 
-    private func add(_ o: IndexOcc, _ use: Use, at key: LocKey, in f: FuncInfo, _ ix: IndexData) {
+    func add(_ o: IndexOcc, _ use: Use, at key: LocKey, in f: FuncInfo, _ ix: IndexData) {
         let loc = SourceLoc(file: key.file, line: key.line, column: key.column)
         let q = indexState.names[o.usr]
         let display = q?.text ?? o.name
@@ -232,19 +206,19 @@ extension Solver {
                 f, "mutableGlobal",
                 Witness(site: site, via: nil, leaf: "mutable global '\(o.name)'", access: true))
         }
+        addStateAccess(o, use, at: loc, in: f, ix)
         if case .property = use, let wrapped = indexState.wrappedUSRs[o.usr] {
             addUnknownWrapper(unknownWrapperAttributes(wrapped), name: o.name, at: loc, in: f)
         }
         let projected = indexState.projectedLocs.contains(key)
         let dispatched = dispatchThroughRequirements(
-            nodes(for: o, use, in: f, ix, projected: projected), at: loc, nameBased: false)
+            nodes(for: o, use, at: key, in: f, ix, projected: projected), at: loc, nameBased: false)
         var (targets, effects) = (dispatched.targets, dispatched.effects)
         targets += twins(of: targets)
         targets += sourceIteratorNexts(for: o, at: key, ix, from: f)
-        if o.kind == .constructor, ix.definitions[o.usr] != nil, targets.isEmpty,
-            let t = ix.parentOf[o.usr].flatMap({ ix.names[$0] })
-        {
-            targets = implicit[t] ?? []
+        if targets.isEmpty { targets = unwritten(o, ix) }
+        if indexState.synthesized.contains(o.usr), o.name == "hashValue" {
+            addNondeterminism(display, at: loc, in: f)
         }
         var state = ExternalState(
             targets: targets, effects: effects,
@@ -253,9 +227,34 @@ extension Solver {
             let qn = q ?? QualifiedName(components: [QualifiedNames.baseName(of: o.name)], signature: "")
             external(o, qn, display: display, in: f, &state)
             state.targets += callbackTargets(external: qn, kindOfSymbol: o, from: f, at: loc)
+            if showsOrder(o, qn, at: loc, in: f) || readsSeed(o, qn) {
+                addNondeterminism(display, at: loc, in: f)
+            }
         }
         addCallEffects(state.effects, site, callee: state.callee, in: f)
         addEdge(f, site, state.targets)
+    }
+
+    /// What runs in a member the compiler wrote: a memberwise initialiser, or one of a derived conformance.
+    private func unwritten(_ o: IndexOcc, _ ix: IndexData) -> [FuncInfo] {
+        if o.kind == .constructor, ix.definitions[o.usr] != nil {
+            return ix.parentOf[o.usr].flatMap { ix.names[$0] }.flatMap { implicit[$0] } ?? []
+        }
+        guard indexState.synthesized.contains(o.usr) else { return [] }
+        let owners = ix.typeKinds.filter { o.usr.hasPrefix($0) }
+        guard let owner = owners.max(by: { $0.count < $1.count }).flatMap({ ix.names[$0] }) else { return [] }
+        return derived(o.name, of: owner)
+    }
+
+    /// The effects of touching a state variable, or any property that implements the one named.
+    private func addStateAccess(_ o: IndexOcc, _ use: Use, at loc: SourceLoc, in f: FuncInfo, _ ix: IndexData)
+    {
+        guard case .property = use, !indexState.stateVars.isEmpty else { return }
+        for u in ix.withOverriders(o.usr) {
+            for v in indexState.stateVars[u] ?? [] {
+                if let e = stateEffect(of: v.effect, at: loc, in: f) { addState(e, o.name, at: loc, in: f) }
+            }
+        }
     }
 
     /// The effects of a callee the sources do not define: an `assume:` entry (for a requirement it is the bound, so
@@ -285,7 +284,7 @@ extension Solver {
     private func addCallEffects(
         _ effects: [EffectName], _ site: CallSite, callee: Callee, in f: FuncInfo
     ) {
-        for e in effects {
+        for e in effects where !isContained(e, of: site, in: f) {
             let w = Witness(
                 site: site, via: nil, leaf: site.display, unknown: callee.unknown && e == "unknown",
                 origin: callee.unknown ? nil : callee.origin, usr: callee.usr, assumed: callee.assumed)
@@ -294,11 +293,12 @@ extension Solver {
     }
 
     /// Source nodes a callee may run: the symbol's own and those of everything that overrides it or
-    /// implements it. Initialisers are not dispatched dynamically.
+    /// implements it. An initialiser is dispatched only when the call does not name the type (`construction`).
     private func nodes(
-        for o: IndexOcc, _ use: Use, in f: FuncInfo, _ ix: IndexData, projected: Bool
+        for o: IndexOcc, _ use: Use, at key: LocKey, in f: FuncInfo, _ ix: IndexData, projected: Bool
     ) -> [FuncInfo] {
-        let family = o.kind == .constructor ? [o.usr] : ix.withOverriders(o.usr)
+        let made = o.kind == .constructor ? construction(o, at: key, ix) : nil
+        let family = made?.usrs ?? ix.withOverriders(o.usr)
         // A requirement the analysed sources do not declare (`Equatable.==`, `CustomStringConvertible.description`)
         // is implemented by types in every package. Only the caller's own package is searched, as for callbacks
         // (`callbackTargets(_:from:)`).
@@ -313,6 +313,7 @@ extension Solver {
         switch use {
         case .call:
             for u in family { take(indexState.usrNodes[u] ?? []) }
+            take(made?.parts ?? [])
         case .property(let access):
             for u in family {
                 take((indexState.ownerNodes[u] ?? []).filter { runs($0, for: access) })
@@ -362,7 +363,10 @@ extension Solver {
             if callsClosureValue(site, in: f) { continue }
             // `callAsFunction` is recorded at the opening parenthesis, other callees at their name.
             let paren = SourceLoc(file: at.file, line: at.line, column: at.column + site.name.utf8.count)
-            let occs = (ix.occurrences[LocKey(at)] ?? []) + (ix.occurrences[LocKey(paren)] ?? [])
+            // `fs[0]()` and `(a ?? b)()` have no name: only a call recorded at the parenthesis says what runs.
+            let isExpression = site.name == "<expression>"
+            let occs =
+                (ix.occurrences[LocKey(at)] ?? []) + (isExpression ? [] : ix.occurrences[LocKey(paren)] ?? [])
             // A member of a type declared inside a function has no symbol: its body is already counted here.
             if site.kind == .member, occs.isEmpty, local.contains(site.name) { continue }
             if hasResolvedCallee(site, occs) { continue }
@@ -371,70 +375,14 @@ extension Solver {
             let valueCall =
                 occs.isEmpty
                 || occs.contains { ($0.kind == .parameter || $0.isStorageLike) && $0.roles.contains(.read) }
+            let called = valueCall ? calledAsFunction(site, in: f) : []
+            if !called.isEmpty {
+                addEdge(owner, site, called)
+                continue
+            }
             guard valueCall, !knownStoredClosureCall(site, occs, owner: owner, in: f, ix) else { continue }
             countUnknown(site.display, in: owner)
             addIntrinsic(owner, "unknown", Witness(site: site, via: nil, leaf: site.display, unknown: true))
         }
-    }
-}
-
-extension IndexOcc {
-    /// Variables, properties and subscripts.
-    var isStorageLike: Bool { (isStorage || subKind == .swiftSubscript) && !isAccessor }
-
-    var isTypeLike: Bool {
-        switch kind {
-        case .struct, .class, .enum, .protocol, .typealias, .union, .macro: return true
-        default: return false
-        }
-    }
-}
-
-extension LocKey {
-    init(_ l: SourceLoc) { self.init(file: l.file, line: l.line, column: l.column) }
-}
-
-/// Conditional compilation: the index describes the one branch of each `#if` that the build compiled.
-extension Solver {
-    /// `#if` clauses with no occurrence at all in the store were not compiled (or hold nothing the index
-    /// records, which a syntactic read treats the same way).
-    fileprivate func findInactiveBranches(_ ix: IndexData) {
-        var byFile: [String: [Int]] = [:]
-        for k in ix.occurrences.keys { byFile[k.file, default: []].append(k.line * 100_000 + k.column) }
-        for r in facts.conditionalRegions where indexState.files.contains(r.file) {
-            let lo = r.start.line * 100_000 + r.start.column
-            let hi = r.end.line * 100_000 + r.end.column
-            if !(byFile[r.file] ?? []).contains(where: { $0 >= lo && $0 <= hi }) {
-                indexState.inactive[r.file, default: []].append(r)
-            }
-        }
-    }
-
-    func isInactive(_ l: SourceLoc) -> Bool {
-        indexState.inactive[l.file]?.contains { $0.contains(l) } ?? false
-    }
-
-    /// Sites in a branch the compiler did not build are resolved by name, as in syntactic mode.
-    func collectInactive(_ f: FuncInfo) {
-        guard !indexState.inactive.isEmpty else { return }
-        for site in f.calls where isInactive(site.loc) { collectCall(site, in: f) }
-        for ref in f.propRefs where isInactive(ref.loc) { collectProperty(ref, in: f) }
-    }
-
-    /// The twins, in another `#if` branch of the same file, of the nodes a call resolved to.
-    func twins(of targets: [FuncInfo]) -> [FuncInfo] {
-        guard !indexState.twins.isEmpty else { return [] }
-        // A `#if` branch lives in the same file as the branch the compiler built: a node of the same name in
-        // another file or package (`Iterator.next()` of ten sequences) is a different function.
-        return targets.flatMap { t in
-            (indexState.twins[t.qualifiedName] ?? []).filter { $0.loc.file == t.loc.file }
-        }
-    }
-}
-
-extension Solver {
-    /// `$name` reads the wrapper's `projectedValue`; the index records it as the wrapped property itself.
-    func collectProjected(_ f: FuncInfo) {
-        for ref in f.propRefs where ref.name.hasPrefix("$") { collectProperty(ref, in: f) }
     }
 }

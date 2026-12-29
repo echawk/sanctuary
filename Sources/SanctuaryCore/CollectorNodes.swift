@@ -17,12 +17,17 @@ extension Collector {
         f.closureParams = spec.closureParams
         f.aliasParams = spec.aliasParams
         f.paramBuilders = spec.paramBuilders
+        f.attributes = spec.attrs.flatMap { list in
+            list.compactMap { $0.as(AttributeSyntax.self) }
+                .map { (Syntactic.simpleName($0.attributeName), loc($0.attributeName)) }
+        }
         f.builders = Set(spec.attrs.flatMap { Syntactic.attributeNames($0) })
         f.accessorName = spec.accessor
         f.runsOnRead = spec.runsOnRead
         f.ownerLoc = spec.ownerLoc
         for list in spec.attrs { parseAnnotations(list, into: f) }
-        if f.declared == nil, defaultPure, spec.hasBody {
+        if f.kind == .propertyRequirement { f.hasBody = false }
+        if f.declared == nil, defaultPure, f.hasBody {
             f.declared = []
             f.pureByConfig = true
         }
@@ -58,6 +63,10 @@ extension Collector {
             // The index records a shorthand getter at its opening brace, not at the name.
             funcStack.last?.defLoc = block.map { loc($0) }
             pushed = true
+        case .accessors(let list) where protocolStack.last == true:
+            let settable = list.contains { $0.accessorSpecifier.text == "set" }
+            begin(owner.spec(.propertyRequirement, accessor: settable ? "get set" : "get", at: here))
+            funcStack.removeLast()
         case .accessors(let list):
             accessorOwner = owner
             let explicit = ["get", "set", "_read", "_modify"]

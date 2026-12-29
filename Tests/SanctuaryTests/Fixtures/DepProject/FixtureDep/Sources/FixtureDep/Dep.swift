@@ -31,7 +31,7 @@ public func cSum(_ a: Int32, _ b: Int32) -> Int32 { fixture_add(a, b) }
 
 public func cTick() -> Int32 { fixture_tick() }
 
-public func openSocket() -> Int32 { socket(AF_INET, SOCK_STREAM, 0) }
+public func openSocket() -> Int32 { socket(AF_INET, 1, 0) }
 
 public func rawRead(_ fd: Int32) -> Int {
     var byte: UInt8 = 0

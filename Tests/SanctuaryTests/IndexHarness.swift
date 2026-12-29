@@ -34,6 +34,7 @@ enum IndexHarness {
             init(_ name: String, implies: [Effect] = []) {}
             static let io = Effect("io"), fs = Effect("fs"), net = Effect("net"), db = Effect("db")
             static let clock = Effect("clock"), random = Effect("random"), env = Effect("env")
+            static let sharedState = Effect("sharedState"), nondeterministic = Effect("nondeterministic")
             static let log = Effect("log"), mutableGlobal = Effect("mutableGlobal"), unsafe = Effect("unsafe")
         }
         """

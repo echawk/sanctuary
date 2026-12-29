@@ -93,6 +93,30 @@ extension Collector {
                 labels: Array(repeating: "_", count: arity), display: token.text))
     }
 
+    /// A call the syntax implies (a literal's initialiser, `appendInterpolation`): source declarations only.
+    func addImplicitCall(
+        _ name: String, _ labels: [String], _ what: String, at n: some SyntaxProtocol, in f: FuncInfo
+    ) {
+        f.calls.append(
+            CallSite(
+                loc: loc(n), kind: .member, qualifier: nil, name: name, labels: labels, display: what,
+                sourceOnly: true))
+    }
+
+    /// `for x in s`: the loop variable is an element of `s`.
+    func noteLoop(_ n: ForStmtSyntax, in f: FuncInfo) {
+        let shape = Syntactic.shape(n.sequence)
+        let body = OrderFreedom.commutes(n)
+        f.loops.append(
+            Loop(
+                loc: loc(n.inKeyword), sequence: shape, nameLoc: value(n.sequence).nameLoc,
+                isAsync: n.awaitKeyword != nil, orderFree: body != nil, sums: body ?? []))
+        if let id = n.pattern.as(IdentifierPatternSyntax.self) {
+            f.bindings[id.identifier.text, default: []].append(.element(shape))
+            f.constants.insert(id.identifier.text)
+        }
+    }
+
     func addCallback(_ kind: CallbackKind, _ display: String, at n: some SyntaxProtocol, in f: FuncInfo) {
         f.calls.append(
             CallSite(
@@ -118,7 +142,7 @@ extension Collector {
                     loc: here, kind: .member, qualifier: q, name: name, labels: labels,
                     display: (q.map { "\($0).\(name)" } ?? ".\(name)") + sig, nameLoc: loc(m.declName),
                     implicitMember: m.base == nil, decodes: Syntactic.decodedType(n, name: name),
-                    args: callArgs(n)))
+                    args: callArgs(n), callsValue: Syntactic.callsValue(n)))
         } else if callee.is(ArrayExprSyntax.self) || callee.is(DictionaryExprSyntax.self)
             || callee.is(ClosureExprSyntax.self)
         {
@@ -128,7 +152,8 @@ extension Collector {
             f.calls.append(
                 CallSite(
                     loc: here, kind: .bare, qualifier: nil, name: "<expression>", labels: labels,
-                    display: "(\(callee.trimmedDescription.prefix(30)))" + sig))
+                    display: "(\(callee.trimmedDescription.prefix(30)))" + sig,
+                    nameLoc: n.leftParen.map { loc($0) } ?? here))
         }
     }
 }

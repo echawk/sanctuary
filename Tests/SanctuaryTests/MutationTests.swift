@@ -327,8 +327,8 @@ func runMutations(on source: String, mutants: [Mutant], mode: AnalysisMode = .sy
 }
 
 /// Places where name matching is unsound, found with the mutation harness. Each case states the effect
-/// the checker should report. The syntactic path still misses them (kept as known issues, since it is
-/// the fallback for files without an index); the index-store mode closes both.
+/// the checker should report. The syntactic path misses the last one (kept as a known issue, since it is the
+/// fallback for files without an index); the index-store mode closes them all.
 @Suite struct UnsoundnessProbes {
     private static let propertyRead =
         "@Pure func probe(_ fm: FileManager) -> String { fm.currentDirectoryPath }"
@@ -359,17 +359,21 @@ func runMutations(on source: String, mutants: [Mutant], mode: AnalysisMode = .sy
         #expect(try violations(Self.hiddenByName, indexed: true) == ["fs"])
     }
 
-    @Test func propertyReadOfUnknownDeclarationIsIgnoredSyntactically() throws {
-        withKnownIssue(
-            "without type facts a property read of an API missing from the catalog is not an error"
-        ) {
-            #expect(syntactic(Self.propertyRead) != [])
-        }
+    @Test func propertyReadOfUnknownDeclarationIsUnknownSyntactically() {
+        #expect(syntactic(Self.propertyRead) == ["unknown"])
     }
 
-    @Test func sameNamedSourceMethodHidesAnUnknownReceiverMethodSyntactically() throws {
-        withKnownIssue("without type facts a pure source method named like a Foundation one hides the call") {
-            #expect(syntactic(Self.hiddenByName) != [])
+    @Test func sameNamedSourceMethodDoesNotHideAFrameworkMethodSyntactically() {
+        #expect(syntactic(Self.hiddenByName) == ["unknown"])
+    }
+
+    @Test func sameNamedSourceMethodHidesTheCallWhenNothingShowsTheReceiversType() {
+        let source = """
+            struct Cache { func write(_ d: Data) {} }
+            @Pure func probe(_ handles: Handles) { handles.newest().write(Data()) }
+            """
+        withKnownIssue("without type facts a source method of the same name is taken to be the callee") {
+            #expect(syntactic(source) != [])
         }
     }
 

@@ -66,8 +66,8 @@ private func effects(_ r: Report, _ name: String) -> [String] {
             """)
         #expect(node(r, "Counter.n { willSet }")?.inferred == ["log"])
         #expect(node(r, "Counter.n { didSet }")?.inferred == ["clock"])
-        #expect(Set(effects(r, "poke(_:)")) == ["log", "clock"])
-        #expect(effects(r, "peek(_:)") == [])
+        #expect(Set(effects(r, "poke(_:)")) == ["log", "clock", "sharedState"])
+        #expect(effects(r, "peek(_:)") == ["sharedState"])
         #expect(node(r, "Counter.init()")?.inferred == [], "an initialiser does not run its own observers")
     }
 
@@ -165,7 +165,7 @@ private func effects(_ r: Report, _ name: String) -> [String] {
             @Pure func read(_ c: Cache) -> Date { c.stamp }
             """)
         #expect(effects(r, "make()") == [])
-        #expect(effects(r, "read(_:)") == ["clock"])
+        #expect(effects(r, "read(_:)") == ["clock", "sharedState"])
     }
 
     @Test func deinitIsANodeRunByConstruction() {

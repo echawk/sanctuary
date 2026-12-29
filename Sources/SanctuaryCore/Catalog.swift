@@ -23,7 +23,7 @@ public enum Catalog {
         "min", "max", "abs", "zip", "stride", "type", "numericCast", "precondition",
         "preconditionFailure", "assert", "assertionFailure", "fatalError", "round", "floor", "ceil",
         "sqrt", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "atan", "atan2", "trunc",
-        "repeatElement", "sequence", "isKnownUniquelyReferenced", "withExtendedLifetime",
+        "repeatElement", "sequence", "withExtendedLifetime",
         "withTaskGroup", "withThrowingTaskGroup", "withCheckedContinuation",
         "withCheckedThrowingContinuation", "withTaskCancellationHandler", "swap",
         "withUnsafeContinuation", "withUnsafeThrowingContinuation", "withDiscardingTaskGroup",
@@ -43,7 +43,8 @@ public enum Catalog {
         "advanced", "distance", "isMultiple", "magnitude", "description", "hashValue", "hash",
         "some", "none", "success", "failure", "get", "unwrap", "addTask", "yield",
         "addTaskUnlessCancelled", "finish", "seconds", "milliseconds", "microseconds", "nanoseconds",
-        "checkCancellation", "next", "makeIterator", "starts", "elementsEqual", "lexicographicallyPrecedes",
+        "checkCancellation", "waitForAll", "next", "makeIterator", "starts", "elementsEqual",
+        "lexicographicallyPrecedes",
         "swapAt", "partition", "removeSubrange", "replaceSubrange", "appending",
         "addingTimeInterval", "timeIntervalSince", "timeIntervalSince1970", "date", "dateComponents",
         "encode", "decode", "string", "unicodeScalars", "utf8", "utf16", "isNaN", "isFinite", "negate",
@@ -163,6 +164,7 @@ public enum Catalog {
             "deallocate", "withMemoryRebound", "storeBytes", "copyMemory", "moveInitialize",
         ] { d[".\(m)"] = ["unsafe"] }
         for (k, v) in documentedMap where d[k] == nil { d[k] = v }
+        for e in toolchainDocumented { d[e.symbol] = e.effects }
         return d
     }()
 
@@ -351,6 +353,7 @@ extension Catalog {
             }
             if let v = entries[key] { return v }
         }
+        if takesPointer(q.detail) { return ["unsafe"] }
         for key in k.wild { if let v = entries[key] { return v } }
         return nil
     }
@@ -362,7 +365,7 @@ extension Catalog {
     /// Built-in entries keyed by qualified name, each with the reason it is trusted. They are merged into
     /// `entries` and listed by `sanctuary check --json` next to the project's own catalog.
     public static let documented: [Config.CatalogEntry] =
-        documentedCore + libcDocumented + foundationDecimal + swiftUIDocumented
+        documentedCore + toolchainDocumented + libcDocumented + foundationDecimal + swiftUIDocumented
 
     private static let documentedCore: [Config.CatalogEntry] = [
         .init(
@@ -418,8 +421,7 @@ extension Catalog {
             symbol: "_Concurrency.*", effects: [],
             reason: "free functions such as withTaskGroup and withCheckedContinuation only run their closure"),
         .init(
-            symbol: "Synchronization.Mutex.*", effects: [],
-            reason: "locking is synchronisation, not an observable effect"),
+            symbol: "Synchronization.Mutex.init", effects: [], reason: "a new mutex is not shared yet"),
         .init(
             symbol: "Foundation.JSONSerialization.*", effects: [],
             reason: "in-memory JSON (de)serialisation of values; no I/O"),
@@ -464,8 +466,6 @@ extension Catalog {
         .init(
             symbol: "Foundation.NSRecursiveLock.*", effects: [],
             reason: "locking is synchronisation, not an observable effect"),
-        .init(
-            symbol: "Foundation.NSMutableString.*", effects: [], reason: "string operations on values"),
         .init(
             symbol: "Foundation.Bundle.*", effects: ["fs"],
             reason: "locates and reads resources from disk"),

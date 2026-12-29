@@ -104,7 +104,7 @@ import Testing
     @Test func aStdlibRequirementEntryBoundsItsProjectConformances() throws {
         // Without the entry the conformance's clock reaches a generic caller; with it the caller sees the bound.
         let none = try report([])
-        #expect(violated(none, "pureSumsAny") == ["clock"])
+        #expect(violated(none, "pureSumsAny") == ["clock", "unsafe"])
         let r = try report([("Sequence.withContiguousStorageIfAvailable", [])])
         #expect(violated(r, "pureSumsAny") == [])
         #expect(violated(r, "pureActiveBytes") == [])

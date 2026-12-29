@@ -43,12 +43,15 @@ enum CoverageHarness {
         return out
     }
 
-    /// The reports for `source` in each mode: syntactic always, index when the toolchain has the library.
+    /// The reports for `source` in each mode: syntactic always, index when the toolchain has the library. The fixture
+    /// of newer features (`LanguageNext`) is only parsed, because an older compiler rejects it.
     static func reports(_ source: String, path: String = "Coverage.swift") throws -> [(
         mode: String, report: Report
     )] {
         var out = [(mode: "syntactic", report: Analyzer.analyze([SourceInput(path: path, text: source)]))]
-        if IndexHarness.available { out.append((mode: "index", report: try IndexHarness.analyze(source))) }
+        if IndexHarness.available, !path.contains("Next") {
+            out.append((mode: "index", report: try IndexHarness.analyze(source)))
+        }
         return out
     }
 
@@ -58,7 +61,7 @@ enum CoverageHarness {
         let wants = expectations(in: source)
         var problems: [String] = []
         if wants.isEmpty { problems.append("\(name): no expectations") }
-        for (mode, r) in try reports(source) {
+        for (mode, r) in try reports(source, path: name + ".swift") {
             if !r.parseErrors.isEmpty { problems.append("\(name) [\(mode)]: parse errors") }
             for w in wants where w.mode == nil || w.mode == mode {
                 let nodes = r.functions.filter { $0.loc.line == w.line }

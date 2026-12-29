@@ -30,10 +30,10 @@ func runBody(_ body: () async -> Int) async -> Int { await body() }
 
 // Pure: an await or an actor hop is not an effect.
 @Pure func awaitsPure() async -> Int { await pureAsyncHelper() }
-@Pure func awaitsActorMethod(_ c: Counter) async -> Int { await c.read() }
-@Pure func actorPropertyRead(_ c: Counter) async -> Int { await c.value }
+@Effects(.sharedState) func awaitsActorMethod(_ c: Counter) async -> Int { await c.read() }
+@Effects(.sharedState) func actorPropertyRead(_ c: Counter) async -> Int { await c.value }
 @Pure func actorLetRead(_ c: Counter) -> String { c.label }
-@Pure func actorBump(_ c: Counter) async { await c.bump() }
+@Effects(.sharedState) func actorBump(_ c: Counter) async { await c.bump() }
 @Pure func asyncLetPair() async -> Int {
     async let a = pureAsyncHelper()
     async let b = pureAsyncHelper()
@@ -75,7 +75,7 @@ func runBody(_ body: () async -> Int) async -> Int { await body() }
 @Pure func hopsToMain() async -> Int { await MainActor.run { 1 } }
 @Pure func passesAsyncClosure() async -> Int { await ignoresBody { await pureAsyncHelper() } }
 func ignoresBody(_ body: () async -> Int) async -> Int { 5 }
-@Pure func actorStoredState(_ r: Registry) async { await r.touchLocal() }
+@Effects(.sharedState) func actorStoredState(_ r: Registry) async { await r.touchLocal() }
 @Pure func checkedContinuation() async -> Int {
     await withCheckedContinuation { c in c.resume(returning: 1) }
 }
@@ -125,8 +125,8 @@ func runBodyLoud(_ body: () -> Int) async -> Int { body() }
     func rename() { title = "x" }
     func bumpCurrent() { Screen.current += 1 }
 }
-@Pure func renamesScreen(_ s: Screen) async { await s.rename() }
+@Effects(.sharedState) func renamesScreen(_ s: Screen) async { await s.rename() }
 @Effects(.mutableGlobal) func bumpsScreenStatic(_ s: Screen) async { await s.bumpCurrent() }
 @Effects(.mutableGlobal) func mainActorGlobal() async { await MainActor.run { uiState += 1 } }
 @Pure func isolatedTask() { Task { @MainActor in _ = 1 } }
-@Pure func isolatedParameter(_ c: isolated Counter) -> Int { c.value }
+@Effects(.sharedState) func isolatedParameter(_ c: isolated Counter) -> Int { c.value }

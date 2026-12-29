@@ -107,7 +107,7 @@ import Testing
             }
             func probe(_ b: Box) { b.fire() }
             """
-        #expect(try inferred(src, "probe") == ["log"])
+        #expect(try inferred(src, "probe") == ["log", "sharedState"])
         let never = """
             final class Box {
                 private var handler: (() -> Void)?
@@ -115,7 +115,7 @@ import Testing
             }
             func probe(_ b: Box) { b.fire() }
             """
-        #expect(try inferred(never, "probe") == [])
+        #expect(try inferred(never, "probe") == ["sharedState"])
     }
 
     // MARK: fail closed: the effect is real and must be caught, or the call stays unknown
