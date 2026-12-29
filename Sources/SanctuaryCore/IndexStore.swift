@@ -89,38 +89,28 @@ final class IndexData {
     }
 }
 
-/// Finds the toolchain's `libIndexStore.dylib` and opens stores.
+/// Finds the toolchain's `libIndexStore` and opens stores.
 public enum IndexStoreLocator {
-    /// `<toolchain>/usr/lib/libIndexStore.dylib` for the active toolchain (`xcrun --find swift`).
+    /// `<toolchain>/usr/lib/libIndexStore.dylib` (`.so` on Linux) of the active toolchain.
     public static func libraryPath() throws -> String {
         if let p = ProcessInfo.processInfo.environment["SANCTUARY_INDEXSTORE_LIB"],
             FileManager.default.fileExists(atPath: p)
         {
             return p
         }
-        let swift = try run("/usr/bin/xcrun", ["--find", "swift"])
-        let lib = URL(fileURLWithPath: swift).deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("lib/libIndexStore.dylib").path
-        guard FileManager.default.fileExists(atPath: lib) else {
-            throw IndexStoreError(
-                description:
-                    "libIndexStore.dylib not found at \(lib); install an Xcode or Swift toolchain, "
-                    + "or set SANCTUARY_INDEXSTORE_LIB")
+        let folder = try Toolchain.libraryFolder()
+        let names = ["libIndexStore.dylib", "libIndexStore.so"]
+        for name in names {
+            let path = folder.appendingPathComponent(name).path
+            if FileManager.default.fileExists(atPath: path) { return path }
         }
-        return lib
+        throw IndexStoreError(
+            description: "libIndexStore not found in \(folder.path); install an Xcode or Swift toolchain, "
+                + "or set SANCTUARY_INDEXSTORE_LIB")
     }
 
     /// Whether this machine can read index stores (tests skip when it cannot).
     public static var isAvailable: Bool { (try? libraryPath()) != nil }
-
-    /// Output of a tool that must succeed.
-    static func run(_ tool: String, _ args: [String]) throws -> String {
-        let r = try ToolRunner.run(tool, args)
-        guard r.status == 0 else {
-            throw IndexStoreError(description: "\(tool) \(args.joined(separator: " ")) failed")
-        }
-        return r.output.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
 
     /// Loads the occurrences of `files` from the store at `storePath`. `scratch` holds the on-disk
     /// IndexStoreDB database, which is rebuilt on every run.

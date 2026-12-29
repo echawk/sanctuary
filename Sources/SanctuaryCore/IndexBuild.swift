@@ -14,7 +14,7 @@ public enum IndexBuild {
     {
         var args = ["swift", "build", "--package-path", package, "-c", configuration]
         if let target { args += ["--target", target] }
-        let r = try ToolRunner.run("/usr/bin/xcrun", args, echo: true)
+        let r = try Toolchain.run(args, echo: true)
         guard r.status == 0 else {
             throw IndexStoreError(description: "swift build failed (exit \(r.status)) in \(package)")
         }

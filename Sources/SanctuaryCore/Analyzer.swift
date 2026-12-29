@@ -2,7 +2,6 @@ import Foundation
 import SwiftParser
 import SwiftParserDiagnostics
 import SwiftSyntax
-import os
 
 public struct SourceInput: Sendable {
     public var path: String
@@ -150,8 +149,7 @@ public enum Analyzer {
     private static func parseAll(_ inputs: [SourceInput]) -> [SourceFileSyntax] {
         // Small runs (the unit tests, which already run in parallel) parse in place.
         if inputs.count < parallelParseMinimum { return inputs.map { Parser.parse(source: $0.text) } }
-        let slots = OSAllocatedUnfairLock(
-            initialState: [SourceFileSyntax?](repeating: nil, count: inputs.count))
+        let slots = Locked([SourceFileSyntax?](repeating: nil, count: inputs.count))
         DispatchQueue.concurrentPerform(iterations: inputs.count) { i in
             let tree = Parser.parse(source: inputs[i].text)
             slots.withLock { $0[i] = tree }

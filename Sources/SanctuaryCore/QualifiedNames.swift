@@ -141,7 +141,7 @@ enum QualifiedNames {
     /// Runs `swift-demangle --compact` over `symbols`, one per line. Missing tool: nothing resolves.
     static func demangle(_ symbols: [String], scratch: String) -> [String] {
         guard !symbols.isEmpty,
-            let swift = try? IndexStoreLocator.run("/usr/bin/xcrun", ["--find", "swift-demangle"])
+            let swift = try? Toolchain.find("swift-demangle")
         else { return [] }
         let dir = scratch + "/demangle-\(getpid())-\(UUID().uuidString)"
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)

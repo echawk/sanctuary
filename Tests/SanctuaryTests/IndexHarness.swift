@@ -8,11 +8,11 @@ import Foundation
 /// spaces of the same length, so every line and column the analyzer reads from the original text still
 /// lines up with the index. A small `Effect` stand-in is appended for sources that declare effects.
 enum IndexHarness {
-    /// Whether a toolchain with `libIndexStore.dylib` and `swiftc` is present. Tests skip when not.
+    /// Whether a toolchain with `libIndexStore` and `swiftc` is present. Tests skip when not.
     static let available: Bool = {
-        guard IndexStoreLocator.isAvailable else { return skipped("libIndexStore.dylib not found") }
-        do { _ = try run(["--find", "swiftc"]) } catch {
-            return skipped("xcrun --find swiftc failed: \(error)")
+        guard IndexStoreLocator.isAvailable else { return skipped("libIndexStore not found") }
+        do { _ = try Toolchain.find("swiftc") } catch {
+            return skipped("\(error)")
         }
         return true
     }()
@@ -39,7 +39,7 @@ enum IndexHarness {
         """
 
     static func run(_ args: [String]) throws -> String {
-        let r = try ToolRunner.run("/usr/bin/xcrun", args)
+        let r = try Toolchain.run(args)
         guard r.status == 0 else {
             throw NSError(
                 domain: "IndexHarness", code: Int(r.status), userInfo: [NSLocalizedDescriptionKey: r.output])

@@ -355,8 +355,8 @@ private func check(_ text: String, config: Config = requireAll) -> Report {
         let annotated = rewritten(text)
         try annotated.write(to: file, atomically: true, encoding: .utf8)
         let lint = try runAnnotate(
-            URL(fileURLWithPath: "/usr/bin/xcrun"),
-            ["swift-format", "lint", "--strict", "--configuration", config.path, file.path], in: dir)
+            URL(fileURLWithPath: try Toolchain.find("swift")),
+            ["format", "lint", "--strict", "--configuration", config.path, file.path], in: dir)
         #expect(lint.status == 0, "\(lint.out)")
         #expect(lint.out.isEmpty, "\(lint.out)")
     }

@@ -58,8 +58,7 @@ struct DependencyBuild {
             }
         }
         let scratch = dir.appendingPathComponent("scratch").path
-        let r = try ToolRunner.run(
-            "/usr/bin/xcrun",
+        let r = try Toolchain.run(
             [
                 "swift", "build", "--package-path", dir.appendingPathComponent("App").path,
                 "--scratch-path", scratch, "-c", "debug",

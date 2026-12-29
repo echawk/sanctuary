@@ -274,8 +274,10 @@ import Testing
     }
 
     @Test func locatorFailsClearlyWithoutTheLibrary() throws {
-        setenv("SANCTUARY_INDEXSTORE_LIB", "/nonexistent/lib.dylib", 1)
-        defer { unsetenv("SANCTUARY_INDEXSTORE_LIB") }
+        let name = "SANCTUARY_INDEXSTORE_LIB"
+        let previous = ProcessInfo.processInfo.environment[name]
+        setenv(name, "/nonexistent/lib.dylib", 1)
+        defer { if let previous { setenv(name, previous, 1) } else { unsetenv(name) } }
         // An unusable override is ignored in favour of the toolchain; the error names the library.
         if IndexStoreLocator.isAvailable {
             #expect((try? IndexStoreLocator.libraryPath()) != nil)
