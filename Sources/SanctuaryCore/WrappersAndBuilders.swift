@@ -110,8 +110,9 @@ extension Solver {
     func unknownWrapperAttributes(_ wrapped: [WrappedProp]) -> [String] {
         var out: [String] = []
         for w in wrapped {
-            for a in w.attributes
-            where !facts.wrapperTypes.contains(a) && !WrapperCatalog.pureWrappers.contains(a)
+            for (i, a) in w.attributes.enumerated()
+            where !(i < w.attributeLocs.count && facts.readMacros.contains(LocKey(w.attributeLocs[i])))
+                && !facts.wrapperTypes.contains(a) && !WrapperCatalog.pureWrappers.contains(a)
                 && !WrapperCatalog.notWrappers.contains(a) && !facts.globalActors.contains(a)
                 && !out.contains(a)
             {

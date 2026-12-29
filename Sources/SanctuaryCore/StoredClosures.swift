@@ -5,13 +5,13 @@ import IndexStoreDB
 /// A stored closure's value is set elsewhere, so a call of it is an unknown callee. It is resolved when the
 /// analysed sources show every value the property can hold:
 ///
-/// - the property is a stored `let`, or a `private` or `fileprivate` `var` (or one with such a setter), with no
-///   accessor, wrapper or `lazy`;
-/// - every value is a closure literal, a function reference, `nil`, or a parameter of an initialiser. Values are the
-///   initial value, each assignment (the index lists every write, and each must be a plain `x = value`) and, for a
-///   struct with no initialiser of its own, each argument of the memberwise initialiser;
-/// - a parameter's value is the union of its argument at every call site of that initialiser (or its default),
-///   which must all be visible: the initialiser is not `public`/`open`/`package`, or it is in a dependency and every
+/// - the property is a stored `let`, or a `var` that other modules cannot set, with no accessor, wrapper or `lazy`;
+/// - every value is a closure literal, a function reference, `nil`, a parameter, a local constant, another such
+///   property, or a choice between them. Values are the initial value, everything a mention of the property puts in
+///   (`x = value`, `xs.append(value)`, `lock.withLock { $0 = value }`; see StorageUse.swift) and, for a struct with
+///   no initialiser of its own, each argument of the memberwise initialiser;
+/// - a parameter's value is the union of its argument at every call site of that function (or its default),
+///   which must all be visible: the function is not `public`/`open`/`package`, or it is in a dependency and every
 ///   dependency is analysed; it implements no requirement and is never used as a value.
 ///
 /// The effects of the call are the union of the effects of those values. Each value is a node that takes the
@@ -43,13 +43,29 @@ extension Solver {
 
     // MARK: preparation
 
-    /// Resolves every stored closure property that the analysed code calls like a function, before the call graph
-    /// is built (the nodes it creates collect the edges written inside their regions).
+    /// Resolves every stored function that the analysed code calls or takes out, before the call graph is built: the
+    /// nodes it creates collect the edges written inside their regions, so none may be made later.
     func prepareStoredClosures(_ ix: IndexData) {
-        let wanted = calledStoredProperties(ix)
-        guard !wanted.isEmpty else { return }
         ensureReferences(ix)
+        findFunctionStorage(ix)
+        for usr in indexState.functionStorage.sorted() where indexState.storedDecl[usr] != nil {
+            indexState.functionDecls[usr] = indexState.storedDecl[usr]
+        }
+        let wanted = calledStoredProperties(ix).union(indexState.functionDecls.keys)
         for usr in wanted.sorted() { _ = resolveStoredClosure(usr, ix) }
+        for f in facts.funcs where f.hasBody && isIndexed(f) { preparePayloads(f, ix) }
+        for f in facts.funcs where f.hasBody && isIndexed(f) { prepareLiteralParameters(f, ix) }
+        indexState.valuesPrepared = true
+    }
+
+    private func prepareLiteralParameters(_ f: FuncInfo, _ ix: IndexData) {
+        for site in f.calls where site.labels != nil && site.kind == .bare && site.qualifier == nil {
+            guard let at = site.nameLoc, symbols(at: at, ix).isEmpty, !callsClosureValue(site, in: f)
+            else { continue }
+            if let nodes = literalParameterValues(site, in: f, ix) {
+                indexState.literalValues[LocKey(at)] = nodes
+            }
+        }
     }
 
     /// The stored properties the analysed code calls like functions.
@@ -73,15 +89,16 @@ extension Solver {
     }
 
     private func indexStoredReferences(_ ix: IndexData) {
-        for p in facts.storedProps
-        where p.plain && (p.isLet || p.writesInFile) && indexState.files.contains(p.nameLoc.file) {
+        for p in facts.storedProps where indexState.files.contains(p.nameLoc.file) {
             for o in ix.occurrences[LocKey(p.nameLoc)] ?? [] where o.isDefinition && o.isStorageLike {
                 indexState.storedDecl[o.usr] = p
             }
         }
         for (key, occs) in ix.occurrences {
             for o in occs where !o.isDefinition && !o.roles.contains(.declaration) {
-                guard indexState.storedDecl[o.usr] != nil || o.isCallable else { continue }
+                guard indexState.storedDecl[o.usr] != nil || o.isCallable || o.kind == .enumConstant else {
+                    continue
+                }
                 indexState.refsByUSR[o.usr, default: []].append((key, o))
                 if o.kind == .constructor { indexState.constructorRefs.append((key, o)) }
             }
@@ -89,16 +106,11 @@ extension Solver {
         indexInitialiserFacts(ix)
     }
 
-    /// What the parameter flow needs: who implements a requirement, each node's USRs, each initialiser parameter.
+    /// What the parameter flow needs: who implements a requirement, and each node's USRs.
     private func indexInitialiserFacts(_ ix: IndexData) {
         for impls in ix.overriders.values { indexState.implementations.formUnion(impls) }
         for (usr, nodes) in indexState.usrNodes {
             for n in nodes { indexState.nodeUSRs[n.id, default: []].append(usr) }
-        }
-        for f in facts.funcs where f.kind == .initializer || f.kind == .function {
-            for (i, p) in f.params.enumerated() {
-                if let l = p.nameLoc { indexState.paramAt[LocKey(l)] = (f, i) }
-            }
         }
     }
 
@@ -108,7 +120,8 @@ extension Solver {
     ) -> Bool {
         assumeStoredClosureCall(site, occs, owner: owner)
             || resolveStoredClosureCall(site, occs, owner: owner)
-            || knownLiteralParameterCall(site, in: f, owner: owner, ix)
+            || knownLiteralParameterCall(site, owner: owner)
+            || callsPaidValue(site, in: f, ix)
     }
 
     /// A call of a stored closure property that was resolved: an edge to each value it may hold.
@@ -121,58 +134,77 @@ extension Solver {
     }
 
     func isStoredClosureRead(_ o: IndexOcc) -> Bool {
-        o.isStorageLike && !o.isLocal && o.kind != .parameter && o.roles.contains(.read)
+        o.isStorageLike && !o.isLocal && o.kind != .parameter && !o.roles.contains(.write)
     }
 
     // MARK: the property
 
     func resolveStoredClosure(_ usr: String, _ ix: IndexData) -> [FuncInfo]? {
-        if let r = indexState.storedClosure[usr] { return r.nodes }
-        indexState.storedClosure[usr] = StoredResult(nodes: nil)  // a cycle through the property is unknown
-        let nodes = computeStoredClosure(usr, ix)
-        indexState.storedClosure[usr] = StoredResult(nodes: nodes)
+        contents(of: usr) { computeStoredClosure(usr, ix) }
+    }
+
+    /// The values that the storage `key` may hold, computed once.
+    ///
+    /// Storage that is filled from itself (`a.run = b.run`) gets nothing new that way: the least fixpoint. What was
+    /// computed for other storage on the way round lacks the values of the storage it started from, so it is not kept.
+    func contents(of key: String, _ compute: () -> [FuncInfo]?) -> [FuncInfo]? {
+        if let r = indexState.storedClosure[key] { return r.nodes }
+        guard indexState.storageInProgress.insert(key).inserted else {
+            indexState.metItself = true
+            return []
+        }
+        let nodes = compute()
+        indexState.storageInProgress.remove(key)
+        if indexState.storageInProgress.isEmpty { indexState.metItself = false }
+        if !indexState.metItself { indexState.storedClosure[key] = StoredResult(nodes: nodes) }
         return nodes
     }
 
     private func computeStoredClosure(_ usr: String, _ ix: IndexData) -> [FuncInfo]? {
-        guard let d = indexState.storedDecl[usr], d.plain, d.isLet || d.writesInFile else { return nil }
-        var out: [FuncInfo] = []
-        var seen: Set<Int> = []
-        func take(_ nodes: [FuncInfo]?) -> Bool {
-            guard let nodes else { return false }
-            for n in nodes where seen.insert(n.id).inserted { out.append(n) }
-            return true
+        guard let d = indexState.storedDecl[usr], d.plain, d.isLet || d.writesVisible else { return nil }
+        var union = ValueUnion()
+        // Not one value in sight: more likely the sources are a part of the module than that nothing ever sets it.
+        var found = !d.isLet && d.startsAsNil
+        func take(_ v: ValueExpr) -> Bool {
+            found = true
+            return union.take(classify(v, ix, []))
         }
-        if let v = d.initializer, !take(classify(v, ix, [])) { return nil }
+        if let v = d.initializer, !take(v) { return nil }
         for (key, o) in indexState.refsByUSR[usr] ?? [] {
-            if o.roles.contains(.write) {
-                guard let v = facts.assignments[key], take(classify(v, ix, [])) else { return nil }
-            } else if !d.isLet, !o.roles.contains(.read) {
+            guard let use = facts.storageUses[key] else {
+                if d.isConstant { continue }
                 return nil  // a key path or another use that may write
             }
+            if use.unclear && !d.isConstant || o.roles.contains(.write) && use.adds.isEmpty { return nil }
+            for v in use.adds where !take(v) { return nil }
         }
         if d.inStruct, !d.isStatic, d.initializer == nil || !d.isLet,
             !facts.structsWithInit.contains("\(d.nameLoc.file)#\(d.typePath)")
         {
-            guard let nodes = memberwiseValues(of: d, usr, ix), take(nodes) else { return nil }
+            guard let given = memberwiseValues(of: d, usr, ix) else { return nil }
+            for v in given where !take(v) { return nil }
         }
-        return out
+        return found ? union.nodes : nil
     }
 
     /// The argument of the memberwise initialiser at every call, for the property `d`.
-    private func memberwiseValues(of d: StoredProp, _ usr: String, _ ix: IndexData) -> [FuncInfo]? {
+    private func memberwiseValues(of d: StoredProp, _ usr: String, _ ix: IndexData) -> [ValueExpr]? {
         guard let typeUSR = ix.parentOf[usr] else { return nil }
         let typeDefs = ix.definitions[typeUSR] ?? []
-        var out: [FuncInfo] = []
+        var out: [ValueExpr] = []
         for (key, o) in indexState.constructorRefs
         where o.usr.hasPrefix(typeUSR) && (ix.definitions[o.usr] ?? []).allSatisfy(typeDefs.contains)
             && Self.initLabels(o.name).contains(d.name)
         {
             guard o.roles.contains(.call), let (site, _) = callSite(at: key, ix), let labels = site.labels
             else { return nil }
-            if let i = labels.firstIndex(of: d.name), i < site.args.count {
-                guard let nodes = classify(site.args[i], ix, []) else { return nil }
-                out += nodes
+            // Every parameter may be left out as far as this binding goes: the compiler has checked the rest.
+            let names = Self.initLabels(o.name)
+            let params = names.map { ParamInfo(label: $0, hasDefault: true, variadic: false) }
+            guard let bound = names.firstIndex(of: d.name).flatMap({ Self.bind(params, labels, target: $0) })
+            else { return nil }
+            if case .arg(let i) = bound, i < site.args.count {
+                out.append(site.args[i])
             } else if d.initializer == nil {
                 return nil
             }
@@ -188,33 +220,41 @@ extension Solver {
 
     // MARK: values
 
+    /// The occurrences at `at` that name something with a symbol: the index has parameters of some functions only.
+    func symbols(at: SourceLoc, _ ix: IndexData) -> [IndexOcc] {
+        (ix.occurrences[LocKey(at)] ?? []).filter { $0.kind != .parameter && !$0.isLocal }
+    }
+
     /// The nodes a value expression may be: nil when it is not known.
     func classify(_ v: ValueExpr, _ ix: IndexData, _ visiting: Set<Int>) -> [FuncInfo]? {
         switch v.kind {
         case .nilLiteral: return []
         case .other: return nil
         case .closure: return closureNode(v.region).map { [$0] }
+        case .element: return v.parts.first.flatMap { classify($0, ix, visiting) }
+        case .either:
+            var union = ValueUnion()
+            for p in v.parts { guard union.take(classify(p, ix, visiting)) else { return nil } }
+            return union.nodes
         case .name:
-            guard let at = v.nameLoc, let occs = ix.occurrences[LocKey(at)] else { return nil }
+            guard let at = v.nameLoc else { return nil }
+            let occs = symbols(at: at, ix)
+            guard !occs.isEmpty else {
+                guard case .name(let name) = v.shape, let i = v.scope, i < facts.funcs.count else {
+                    return nil
+                }
+                return lexicalValues(name, in: facts.funcs[i], ix, visiting)
+            }
             if occs.contains(where: {
                 $0.isCallable && !$0.isDefinition && !$0.roles.isDisjoint(with: [.reference, .call])
             }) {
                 return closureNode(v.region).map { [$0] }
             }
-            if let p = occs.first(where: { $0.kind == .parameter && $0.roles.contains(.read) }) {
-                return parameterValues(p.usr, ix, visiting)
-            }
             // A stored property or global read as a value: it holds whatever it can be shown to hold.
-            if let p = occs.first(where: isStoredClosureRead) { return resolveStoredClosure(p.usr, ix) }
-            return nil
+            guard let p = occs.first(where: isStoredClosureRead) else { return nil }
+            if ix.definitions[p.usr] != nil { return resolveStoredClosure(p.usr, ix) }
+            return v.parts.first.flatMap { classify($0, ix, visiting) }  // `handlers.first`
         }
-    }
-
-    /// What an initialiser's parameter holds: the union over its arguments at every call, when all are visible.
-    func parameterValues(_ usr: String, _ ix: IndexData, _ visiting: Set<Int>) -> [FuncInfo]? {
-        guard let def = ix.definitions[usr]?.first, let (g, index) = indexState.paramAt[def]
-        else { return nil }
-        return argumentValues(of: g, index, ix, visiting)
     }
 
     /// The values the parameter `index` of `g` takes over every call of `g`. A call that reaches `g` again through
@@ -295,12 +335,16 @@ extension Solver {
             return n.node
         }
         // A value that, through the parameters it calls, depends on itself is not resolved.
-        guard indexState.regionsInProgress.insert(key).inserted else { return nil }
+        guard !indexState.valuesPrepared, indexState.regionsInProgress.insert(key).inserted else {
+            return nil
+        }
         defer { indexState.regionsInProgress.remove(key) }
         guard let flows = regionFlows(region) else { return nil }
         let at = SourceLoc(file: region.file, line: region.start.line, column: region.start.column)
+        let shown = inFile(at)
         let node = FuncInfo(
-            id: facts.funcs.count + indexState.closureNodes.count, name: "closure written at " + key,
+            id: facts.funcs.count + indexState.closureNodes.count,
+            name: "closure written at \(shown.file):\(shown.line):\(shown.column)",
             typeName: nil, kind: .closureValue, params: [], loc: at, hasBody: false)
         node.package = indexState.callsByFile?[region.file]?.first?.node.package
         indexState.closureNodes.append(node)
@@ -322,7 +366,9 @@ extension Solver {
         for (site, f) in indexState.callsByFile?[region.file] ?? [] where region.contains(site.loc) {
             enter(f)
             if site.labels != nil, callsClosureValue(site, in: f) {
-                guard let at = site.nameLoc, let nodes = typedParameterValues(site, in: f) else { return nil }
+                guard let at = site.nameLoc, let ix = indexData,
+                    let nodes = typedParameterValues(site, in: f) ?? lexicalValues(site.name, in: f, ix, [])
+                else { return nil }
                 called.insert(LocKey(at))
                 flows.append((site, nodes))
                 continue
@@ -330,7 +376,9 @@ extension Solver {
             if site.kind != .op, localNames(f).contains(site.name) { return nil }
         }
         for (name, l, f) in indexState.identsByFile?[region.file] ?? [] where region.contains(l) {
-            if bindsFunctionValue(name, in: f), !called.contains(LocKey(l)) { return nil }
+            if called.contains(LocKey(l)) { continue }
+            if bindsFunctionValue(name, in: f) { return nil }
+            if let ix = indexData, capturesPaidValue(name, at: l, in: f, region: region, ix) { return nil }
         }
         return flows
     }
@@ -374,7 +422,7 @@ extension Solver {
     }
 
     /// The call site whose callee name token is at `key`.
-    private func callSite(at key: LocKey, _ ix: IndexData) -> (site: CallSite, node: FuncInfo)? {
+    func callSite(at key: LocKey, _ ix: IndexData) -> (site: CallSite, node: FuncInfo)? {
         if indexState.callSiteAt == nil {
             loadFileIndexes()
             var map: [LocKey: (site: CallSite, node: FuncInfo)] = [:]

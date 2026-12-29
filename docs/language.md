@@ -2,10 +2,11 @@
 
 What sanctuary does with each core feature of Swift, in the order of *The Swift Programming Language* (Swift 6.2). Every
 row names programs that must pass as pure and programs that must be rejected; they are in
-`Tests/SanctuaryTests/Fixtures/Language*.swift` and run in both modes. `LanguageTableTests` checks that each program
-exists, that its expectation says what the row says, that no program is missing here, and the counts below.
+`Tests/SanctuaryTests/Fixtures/Language*.swift` and run in both modes, except those of the newest syntax.
+`LanguageTableTests` checks that each program exists, that its expectation says what the row says, that no program is
+missing here, and the counts below.
 
-**Covered: 125. Open: 5.**
+**Covered: 137. Open: 1.**
 
 - *Covered*: the effects are found. Without an index, names stand for types, so a call may also get the effects of
   another declaration of the same name, or `.unknown`, and good code can be rejected. One case can let bad code pass: a
@@ -78,7 +79,7 @@ A construct that is not in this table at all is `.unknown` too: the list of synt
 | Nested functions | count in the function around them | `nestedOK` | `nestedBad` | covered |
 | Recursion | least fixpoint over the call graph | `recursionOK` | `recursionBad` | covered |
 | Functions as values | charged where the function is named | `referenceOK` | `referenceBad`, `functionResultBad`, `instanceMethodValueBad`, `unboundMethodBad` | covered |
-| Functions kept in arrays, dictionaries, optionals | a call of a value the sources do not show is `.unknown` | `optionalCallbackOK` | `inArrayBad`, `calledElementBad`, `calledFirstBad`, `calledResultBad`, `calledChoiceBad` | covered |
+| Functions kept in arrays, dictionaries, optionals | a call of a value the sources do not show is `.unknown` | `optionalCallbackOK`, `calledElementOK`, `calledChoiceOK` | `inArrayBad`, `calledFirstBad`, `calledResultBad` | covered |
 | Parameter packs | as generics, for each element | `packOK` | `packBad` | covered |
 | `Never` | pure; a trap is a limit, below | `neverOK` | - | covered |
 
@@ -92,13 +93,18 @@ A construct that is not in this table at all is `.unknown` too: the list of synt
 | Captured variables | `.sharedState` when the closure can outlive the call | `captureOK` | `captureBad`, `captureNamedBad`, `captureFunctionBad`, `captureEscapingBad` | covered |
 | Capture lists | a copy is not shared; its value counts | `captureCopyOK`, `weakCaptureOK` | `captureListBad` | covered |
 | Autoclosures | charged where they are written | `autoclosureOK` | `autoclosureBad` | covered |
-| Stored closures | followed when every value is visible (decision 21), else `.unknown` | - | `storedBad` | covered |
+| Stored closures | the effects of every value the property can hold, or `.unknown` when one is out of sight (decision 21) | - | `storedBad`, `storedLoudBad` | covered |
+| Stored closures passed on or bound to a name | charged where the property is read (decision 28) | `passStoredOK`, `copyStoredOK` | `isSetBad`, `passStoredBad`, `bindStoredBad`, `mapStoredBad` | covered |
+| Closures stored by a method | each call of the method shows a value | - | `slotQuietBad`, `slotLoudBad`, `slotOpaqueBad` | covered |
+| Closures in stored arrays and dictionaries | what is appended, inserted or assigned | `countOK`, `runNamedOK` | `runAllBad`, `loopAllBad`, `runHiddenBad` | covered |
+| Closures in an enum payload | charged where a pattern takes them out | `payloadOK` | `payloadBad`, `payloadUnseenBad` | covered |
+| Closures in a lock (`Mutex`) | what the bodies of `withLock` put in, and `.sharedState` for the lock | - | `lockedStoreBad`, `lockedQuietBad`, `lockedLoudBad` | covered |
 
 ## Enumerations, Structures and Classes
 
 | Feature | Treatment | Must pass | Must be rejected | Status |
 |---|---|---|---|---|
-| Enumerations, payloads, raw values, `CaseIterable`, `indirect` | payload values count | `enumOK` | `enumBad`, `enumMemberBad`, `enumStaticBad` | covered |
+| Enumerations, payloads, raw values, `CaseIterable`, `indirect` | payload values count | `enumOK`, `payloadNoDefaultOK` | `enumBad`, `enumMemberBad`, `enumStaticBad`, `payloadDefaultBad` | covered |
 | Structures | values: a change is visible only to their owner | `structOK` | `structBad` | covered |
 | Classes | reading or writing a stored `var` is `.sharedState` | `classConstantOK` | `classWriteBad`, `classReadBad`, `classMethodBad`, `classInsideBad` | covered |
 | Objects made in the function | their state is private until they are given away | `classFreshOK` | `classFreshLeakBad` | covered |
@@ -113,6 +119,7 @@ A construct that is not in this table at all is `.unknown` too: the list of synt
 | Lazy properties and variables | the initial value counts at each read | `lazyLocalOK` | `lazyBad`, `lazyLocalBad` | covered |
 | Computed properties | getter and setter are separate | `getterOK` | `computedBad`, `setterBad` | covered |
 | `_read` and `_modify` accessors | as getter and setter | `accessorReadOK` | `accessorModifyBad` | covered |
+| `init` accessors | run by an initialiser that sets the property, the memberwise one included | `initAccessorOK` | `initAccessorBad`, `initAccessorMemberwiseBad` | covered |
 | Property observers | run for every write, `inout` use included | `storedOK` | `observerBad`, `observerInoutBad`, `overriddenObserverBad` | covered |
 | Property wrappers | `init`, `wrappedValue` and `projectedValue` run | `wrapperOK` | `wrapperReadBad`, `wrapperWriteBad`, `wrapperProjectedBad`, `wrapperLocalBad`, `wrapperParameterBad` | covered |
 | Type properties and globals | `let`: its initial value counts at each read; `var`: `.mutableGlobal` | `storedOK` | `staticLetBad`, `staticVarBad`, `globalLetBad`, `globalVarBad` | covered |
@@ -209,16 +216,28 @@ A construct that is not in this table at all is `.unknown` too: the list of synt
 | `@concurrent`, `nonisolated(nonsending)`, `sending` | isolation is no effect | `concurrentOK`, `nonsendingOK`, `sendingOK` | `concurrentBad`, `nonsendingBad` | covered |
 | `Task.immediate`, `isolated deinit`, isolated conformances | as the plain forms | - | `immediateBad`, `isolatedDeinitBad`, `isolatedConformanceBad` | covered |
 | Raw identifiers and `unsafe` expressions | read through | `unsafeWordOK` | `rawNameBad`, `unsafeWordBad` | covered |
+| Key paths to methods (`\.advanced(by: 1)`, `\.advanced(by:)`) | the method and its arguments are charged where the key path is written | `keyPathCallOK`, `keyPathLibraryOK` | `keyPathCallBad`, `keyPathArgumentBad`, `keyPathMethodBad`, `keyPathBareBad`, `keyPathTypeBad`, `keyPathMissingBad` | covered |
+| `yielding borrow`, `yielding mutate`, `borrow` and `mutate` accessors | as getter and setter | `borrowOK`, `mutateOK` | `borrowBad`, `borrowOlderBad`, `mutateBad` | covered |
+
+## Code that macros write
+
+| Feature | Treatment | Must pass | Must be rejected | Status |
+|---|---|---|---|---|
+| Freestanding macros (`#name`) | read from the expansions that a debug build saves (decision 29); without an index or a saved expansion `.unknown`, as in the two rows below | `macroExpressionOK`, `macroNestedOK`, `macroDeclarationOK` | `macroExpressionBad`, `macroNestedBad`, `macroDeclarationBad`, `macroUnsavedBad`, `macroBad` | covered |
+| Attached macros that write bodies and accessors | as freestanding macros | `macroBodyOK`, `macroAccessorOK` | `macroBodyBad`, `macroAccessorBad` | covered |
+| Attached macros that add members, functions beside a declaration, and extensions | as freestanding macros | `macroMemberOK` | `macroMemberBad`, `macroPeerBad`, `macroExtensionBad`, `macroMembersBad` | covered |
+
+## Objective-C messages
+
+| Feature | Treatment | Must pass | Must be rejected | Status |
+|---|---|---|---|---|
+| `#selector` and `perform(#selector(Window.close))` | the method is charged where it is named; `perform` runs it, or an override, when the object is a `Window` (decision 30) | `selectorOK`, `messageOK`, `messageRenamedOK`, `messageLabelOK`, `selfMessageOK`, `explicitSelfOK` | `selectorBad`, `messageBad`, `messageLabelBad`, `messageArgumentBad`, `messageOverrideBad`, `selfMessageBad`, `otherObjectBad`, `inheritedNameBad`, `blockMessageBad`, `delayedMessageBad` | covered |
 
 ## Open
 
 | Feature | Treatment | Must pass | Must be rejected | Status |
 |---|---|---|---|---|
-| Macros of the project and of packages | `.unknown`: the expansion is not read. A `catalog:` entry can vouch for one | - | `macroBad`, `macroMembersBad` | open |
-| Closures stored by a method, in an enum payload or in a lock | `.unknown`: only stored properties set where every write is visible are followed | - | `storedBad` | open |
-| Key paths to methods (`\.advanced(by:)`) | the parser release sanctuary uses rejects the file, and the run stops with an error | - | - | open |
-| `yielding borrow` and `yielding mutate` accessors | as key paths to methods | - | - | open |
-| Objective-C messages by name (`perform`, key-value coding) | `.unknown` | - | - | open |
+| Messages and keys named by a value (`perform(name)`, `value(forKey:)`) | `.unknown`: the name is data, so what runs shows only when the program does | - | `passedSelectorBad`, `namedSelectorBad`, `keyBad`, `setKeyBad` | open |
 
 ## Limits
 

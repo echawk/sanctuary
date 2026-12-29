@@ -31,7 +31,8 @@ Fixture names are `Coverage<Name>.swift` unless stated. Mutation: `corpus` is `C
 | SwiftUI `ViewBuilder` bodies | — | ~600 | covered for catalogued views and modifiers (pure); any other SwiftUI symbol is covered-unknown; no separate actions summary yet (decision 23) | SwiftUI, SwiftUICatalogTests |
 | `#if`, `#elseif`, `#else`, `canImport`, `os()` | — | 55 | covered (inactive branch read syntactically) | Conditional |
 | `#file`, `#line`, `#function`, `#Preview` | — | 8 | covered | Literals |
-| macros without source (`#name`, `@Name`) | — | 0 | covered-unknown (a `catalog:` entry vouches) | LanguageNext |
+| macros without source (`#name`, `@Name`) | — | 0 | covered from the expansions that a debug build saves (decision 29); else covered-unknown (a `catalog:` entry vouches) | LanguageMacros, LanguageNext, MacroReadingTests |
+| `#selector`, `perform(#selector(...))` | — | 0 | covered (decision 30); a message or key named by a value is covered-unknown | LanguageMessages, MessageTests |
 | `@Test`, `#expect`, `#Predicate` | Tests only (not analysed), none | 0 | n/a | none |
 | macro declarations | — | 4 | covered (the declaration has no body) | none |
 | key path expression `\T.p`, `\.p` | — | 760 | covered (property reads charged where written) | KeyPaths |
@@ -65,7 +66,7 @@ Fixture names are `Coverage<Name>.swift` unless stated. Mutation: `corpus` is `C
 | `deinit` | — | 1 | covered | Declarations |
 | `weak`, `unowned`, `lazy var` | — | 11 | covered (a `weak var` is `.sharedState`, `unowned(unsafe)` is `.unsafe`) | Declarations |
 | closure parameters that flow on (forwarded, called by a stored closure, or a closure literal's own parameter) | — | ~60 | covered in index mode (decision 22; `.unknown` when the flow is not fully visible) | ClosureFlowTests |
-| stored closure properties | — | 256 | covered-unknown in syntactic mode; index mode resolves a `let` or `private` `var` whose every value is visible (closure literals, function references, `nil`, initialiser parameters whose callers are all visible), else unknown | Closures, StoredClosureTests |
+| stored closure properties | — | 256 | covered-unknown in syntactic mode; index mode resolves a `let`, or a `var` that other modules cannot set, whose every value is visible, also when it is passed on, bound to a name or kept in a collection or lock (decisions 21 and 28), else unknown | Closures, StoredClosureTests |
 | closure parameters, `@escaping`, `@Sendable` | — | 140 | covered (effects of the argument, Koka style) | Closures |
 | closure parameter that is stored or escapes | — | few | covered when it reaches a stored closure property that resolves (an initialiser parameter), else covered-unknown | Closures, StoredClosureTests |
 | function references as arguments (`g(f)`) | — | 680 | covered | Closures |

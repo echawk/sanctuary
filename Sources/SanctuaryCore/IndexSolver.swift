@@ -37,15 +37,24 @@ struct IndexState {
     var synthesized: Set<String> = []
     /// Qualified names of source symbols an `assume:` entry may be keyed by (AssumeSymbols.swift).
     var sourceNames: [String: QualifiedName] = [:]
-    /// Stored closure properties (StoredClosures.swift): the value nodes, by the source region that holds them,
-    /// and what each property called as a function may hold (nil nodes: unknown).
+    /// Stored functions (StoredClosures.swift): the value nodes, by the source region that holds them, and what each
+    /// property (by USR) and enum payload (`usr#index`) may hold (nil nodes: unknown).
     var closureRegions: [String: [(region: SourceRegion, node: FuncInfo)]] = [:]
     var closureNodes: [FuncInfo] = []
     var storedClosure: [String: StoredResult] = [:]
     var storedDecl: [String: StoredProp] = [:]
     var refsByUSR: [String: [(key: LocKey, occ: IndexOcc)]] = [:]
     var constructorRefs: [(key: LocKey, occ: IndexOcc)] = []
-    var paramAt: [LocKey: (node: FuncInfo, index: Int)] = [:]
+    /// Properties whose type mentions a function, and the stored ones among them (FunctionValues.swift).
+    var functionStorage: Set<String> = []
+    var functionDecls: [String: StoredProp] = [:]
+    /// What a closure literal's parameter may be, by call.
+    var literalValues: [LocKey: [FuncInfo]] = [:]
+    var namesInProgress: Set<String> = []
+    var storageInProgress: Set<String> = []
+    var metItself = false
+    /// Every value node has been made.
+    var valuesPrepared = false
     var implementations: Set<String> = []
     var nodeUSRs: [Int: [String]] = [:]
     var referencesIndexed = false
@@ -130,7 +139,9 @@ extension Solver {
             collectInactive(f)
             collectSyntaxOnly(f)
             collectLoops(f, ix)
+            addPayloadReads(f, ix)
             collectUnindexed(f, ix)
+            collectSelectors(f, ix)
             for site in f.calls where site.sourceOnly && ["appendInterpolation", "~="].contains(site.name) {
                 collectCall(site, in: f)
             }
@@ -201,14 +212,22 @@ extension Solver {
         let display = q?.text ?? o.name
         let site = CallSite(
             loc: loc, kind: .member, qualifier: nil, name: o.name, labels: nil, display: display)
+        if ix.definitions[o.usr] == nil, let targets = messageTargets(at: key, in: f) {
+            addEdge(f, site, targets)
+            return
+        }
         if indexState.mutableVars.contains(o.usr) {
-            addIntrinsic(
-                f, "mutableGlobal",
-                Witness(site: site, via: nil, leaf: "mutable global '\(o.name)'", access: true))
+            let leaf = "mutable global '\(o.name)'"
+            addIntrinsic(f, "mutableGlobal", Witness(site: site, via: nil, leaf: leaf, access: true))
         }
         addStateAccess(o, use, at: loc, in: f, ix)
-        if case .property = use, let wrapped = indexState.wrappedUSRs[o.usr] {
-            addUnknownWrapper(unknownWrapperAttributes(wrapped), name: o.name, at: loc, in: f)
+        if case .property = use {
+            addFunctionRead(o, at: key, site, in: f, ix)
+            let wrapped = indexState.wrappedUSRs[o.usr].map(unknownWrapperAttributes) ?? []
+            addUnknownWrapper(wrapped, name: o.name, at: loc, in: f)
+        }
+        if ix.withOverriders(o.usr).contains(where: ix.unreadMacroSymbols.contains) {
+            addUnseenFunction("code that a macro wrote", display, site, in: f)
         }
         let projected = indexState.projectedLocs.contains(key)
         let dispatched = dispatchThroughRequirements(
@@ -220,9 +239,8 @@ extension Solver {
         if indexState.synthesized.contains(o.usr), o.name == "hashValue" {
             addNondeterminism(display, at: loc, in: f)
         }
-        var state = ExternalState(
-            targets: targets, effects: effects,
-            callee: Callee(unknown: false, origin: dispatched.origin, usr: o.usr))
+        let callee = Callee(unknown: false, origin: dispatched.origin, usr: o.usr)
+        var state = ExternalState(targets: targets, effects: effects, callee: callee)
         if !(ix.definitions[o.usr] != nil || indexState.synthesized.contains(o.usr)) {
             let qn = q ?? QualifiedName(components: [QualifiedNames.baseName(of: o.name)], signature: "")
             external(o, qn, display: display, in: f, &state)

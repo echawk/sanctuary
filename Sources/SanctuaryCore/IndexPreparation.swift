@@ -64,12 +64,16 @@ extension Solver {
     /// Whether the definition occurrence `o` at the node's location is that node.
     func defines(_ f: FuncInfo, _ o: IndexOcc) -> Bool {
         switch f.kind {
-        case .function: return o.isCallable && o.kind != .constructor && o.kind != .destructor
+        case .function:
+            // An enum case has a node when its payload has default values.
+            return o.isCallable && o.kind != .constructor && o.kind != .destructor || o.kind == .enumConstant
         case .requirement: return o.isCallable && o.kind != .destructor
         case .initializer: return o.kind == .constructor
         case .deinitializer: return o.kind == .destructor
         case .getter: return o.subKind == .accessorGetter
-        case .setter: return o.subKind == .accessorSetter
+        case .setter:
+            // The index has no kind for an `init` accessor: a method called `init:name`.
+            return f.accessorName == "init" ? o.name.hasPrefix("init:") : o.subKind == .accessorSetter
         case .observer: return o.subKind == .swiftAccessorWillSet || o.subKind == .swiftAccessorDidSet
         case .propertyInit, .propertyRequirement: return o.isStorageLike
         case .closureValue: return false
@@ -79,6 +83,9 @@ extension Solver {
     func classify(_ o: IndexOcc, hasStorageUse: Bool) -> Use? {
         if o.isDefinition || o.roles.contains(.declaration) { return nil }
         if o.isAccessor { return hasStorageUse || !o.roles.contains(.call) ? nil : .property(.read) }
+        if o.kind == .enumConstant, indexState.usrNodes[o.usr] != nil, o.roles.contains(.call) {
+            return .call
+        }
         if o.isCallable { return o.roles.isDisjoint(with: [.call, .reference]) ? nil : .call }
         if o.isStorageLike, !o.isLocal {
             let w = o.roles.contains(.write)
@@ -131,6 +138,7 @@ extension Solver {
         guard !indexState.inactive.isEmpty else { return }
         for site in f.calls where isInactive(site.loc) { collectCall(site, in: f) }
         for ref in f.propRefs where isInactive(ref.loc) { collectProperty(ref, in: f) }
+        collectNamedFunctionValues(f, only: isInactive)
     }
 
     /// The twins, in another `#if` branch of the same file, of the nodes a call resolved to.

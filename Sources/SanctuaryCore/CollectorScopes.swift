@@ -1,4 +1,4 @@
-import SwiftSyntax
+@_spi(ExperimentalLanguageFeatures) import SwiftSyntax
 
 /// The helpers of the visitor: entering and leaving declarations, and what references and assignments record.
 extension Collector {
@@ -39,6 +39,12 @@ extension Collector {
     }
 
     func noteTypeAttributes(_ name: String, _ attrs: AttributeListSyntax) {
+        for a in attrs.compactMap({ $0.as(AttributeSyntax.self) }) {
+            let word = Syntactic.simpleName(a.attributeName)
+            if !KnownAttributes.onTypes.contains(word), !KnownAttributes.names.contains(word) {
+                facts.typeMacros[name, default: []].append(LocKey(loc(a.attributeName)))
+            }
+        }
         for a in Syntactic.attributeNames(attrs) {
             if !KnownAttributes.onTypes.contains(a), !KnownAttributes.names.contains(a) {
                 facts.macroTypes.insert(name)
@@ -91,7 +97,6 @@ extension Collector {
             if e.is(AssignmentExprSyntax.self) {
                 writes[items[i - 1].id] = .write
                 noteReferenceWrite(items[i - 1])
-                noteAssignment(target: items[i - 1], items: items, at: i)
             } else if let b = e.as(BinaryOperatorExprSyntax.self),
                 Syntactic.compoundAssignments.contains(b.operator.text)
             {
@@ -109,6 +114,7 @@ extension Collector {
         let name = n.baseName.text
         f.identRefs.append((name, loc(n)))
         noteCapture(n, in: f)
+        noteStorageUse(n, at: n)
         noteReceiver(nil, at: n)
         if !Syntactic.isCallee(n), !Syntactic.inAttribute(n), Syntactic.isValuePosition(n) {
             addValueRef(n, name: name, in: f)
@@ -131,6 +137,7 @@ extension Collector {
         let name = n.declName.baseName.text
         let q = Syntactic.qualifierName(n.base)
         noteReceiver(n.base.map(Syntactic.shape) ?? .unknown, at: n.declName)
+        noteStorageUse(n, at: n.declName)
         if let q { f.memberRefs.append((q, name, loc(n.declName))) }
         if !Syntactic.isCallee(n) {
             // Plain property reference, e.g. `Date.now`: the catalog or a source accessor may know it.
@@ -156,11 +163,19 @@ extension Collector {
         for c in n.components {
             if let p = c.component.as(KeyPathPropertyComponentSyntax.self) {
                 let name = p.declName.baseName.text
+                // `\.advanced(by:)` names the method itself: a function value, charged where it is written.
+                f.calls.append(
+                    CallSite(
+                        loc: loc(p), kind: .member, qualifier: root, name: name, labels: nil,
+                        display: "\\.\(name)", valueRef: true,
+                        refLabels: p.declName.argumentNames.map { Array($0.arguments.map { $0.name.text }) }))
                 f.propRefs.append(
                     PropRef(
                         loc: loc(p), name: name, qualifier: root, access: access, display: "\\.\(name)",
                         labels: nil))
                 if access != .read { facts.keyPathWrites.insert(LocKey(loc(p))) }
+            } else if let m = c.component.as(KeyPathMethodComponentSyntax.self) {
+                keyPathCall(m, on: root, in: f)
             } else if c.component.is(KeyPathSubscriptComponentSyntax.self) {
                 f.propRefs.append(
                     PropRef(
@@ -171,6 +186,17 @@ extension Collector {
             root = nil
         }
         return .visitChildren
+    }
+
+    /// `\.advanced(by: 1)` calls the method wherever the key path is applied; it is charged here, as a getter is.
+    private func keyPathCall(_ m: KeyPathMethodComponentSyntax, on root: String?, in f: FuncInfo) {
+        let labels = m.arguments.map { $0.label?.text ?? "_" }
+        let name = m.declName.baseName.text
+        f.calls.append(
+            CallSite(
+                loc: loc(m), kind: .member, qualifier: root, name: name, labels: labels,
+                display: "\\.\(name)" + Syntactic.signature(labels), nameLoc: loc(m.declName),
+                args: m.arguments.map { value($0.expression) }))
     }
 
     func subscriptCall(_ n: SubscriptCallExprSyntax) -> SyntaxVisitorContinueKind {
@@ -184,5 +210,16 @@ extension Collector {
                 qualifier: Syntactic.qualifierName(n.calledExpression), access: writes[n.id] ?? .read,
                 display: "subscript" + Syntactic.signature(labels), labels: labels))
         return .visitChildren
+    }
+
+    func noteRoles(of n: MacroDeclSyntax) {
+        for a in n.attributes.compactMap({ $0.as(AttributeSyntax.self) }) {
+            let word = Syntactic.simpleName(a.attributeName)
+            guard case .argumentList(let args) = a.arguments, let role = args.first, role.label == nil else {
+                continue
+            }
+            facts.macroRoles[n.name.text, default: []].insert(
+                word == "freestanding" ? word : role.expression.trimmedDescription)
+        }
     }
 }

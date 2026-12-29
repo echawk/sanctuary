@@ -90,7 +90,7 @@ public final class Provenance {
     public func why(function spec: String) -> [WhyFunction] {
         var matched = solver.matching(spec)
         if matched.contains(where: { !$0.isDependency }) { matched.removeAll { $0.isDependency } }
-        return matched.map { solver.whyFunction($0) }
+        return matched.map { solver.inFile(solver.whyFunction($0)) }
     }
 
     /// For every project function that has `effect`, the origin of the chain, counted: by the symbol or entry
@@ -129,7 +129,7 @@ extension Solver {
             let file = String(spec[..<colon])
             if !file.isEmpty {
                 return candidates.filter { f in
-                    let lines = [f.loc.line, f.ownerLoc?.line, f.defLoc?.line]
+                    let lines = [f.loc, f.ownerLoc, f.defLoc].map { $0.map { inFile($0).line } }
                     return (f.loc.file == file || f.loc.file.hasSuffix("/" + file)) && lines.contains(line)
                 }
             }

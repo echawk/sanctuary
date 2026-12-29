@@ -29,6 +29,9 @@ let usage = """
       --dependencies sel  with an index: infer effects from the sources of the dependency packages (all, none, or
                           package names separated by commas; default: none, or `dependencies:` in the config)
       --build-root dir    SwiftPM scratch folder with workspace-state.json (default: found above the index store)
+      --macro-expansions dir
+                          the code that macros wrote, as a debug build saves it (default with an index: the
+                          swift-generated-sources folder in the temporary folder; none reads none)
       --baseline file     fail only on violations that the file does not list
       --update-baseline   rewrite the baseline from the current violations and exit 0
       -Werror group       make the warnings of a diagnostic group errors (repeatable)
@@ -51,6 +54,8 @@ struct Options {
     var dependencyFlag: String?
     var dependencies: DependencySelection? { dependencyFlag.map(DependencySelection.init(flag:)) }
     var buildRoot: String?
+    /// The folder with the code that macros wrote; `none` reads none.
+    var macroExpansions: String?
     var timings = false
     var updateBaseline = false
     var printReport = false
@@ -97,7 +102,7 @@ extension Options {
             "--config": \.configPath, "--json": \.jsonPath, "--baseline": \.baselinePath,
             "--index-store": \.indexStore, "--build": \.buildPackage, "--target": \.target,
             "--scratch": \.scratch, "--build-root": \.buildRoot, "--dependencies": \.dependencyFlag,
-            "--effect": \.effect,
+            "--effect": \.effect, "--macro-expansions": \.macroExpansions,
         ]
     }
 
@@ -269,6 +274,19 @@ struct Analysis {
     var provenance: Provenance
 }
 
+/// The code that macros wrote: from the folder given, or with an index from where the compiler puts it.
+func macroExpansions(_ options: Options, files: [String], indexed: Bool) -> MacroExpansions {
+    if options.macroExpansions == "none" { return MacroExpansions() }
+    if let folder = options.macroExpansions {
+        guard FileManager.default.fileExists(atPath: folder) else {
+            fail("sanctuary: no folder \(folder) (--macro-expansions)")
+        }
+        return MacroExpansions.load(folder: folder, files: files)
+    }
+    guard indexed else { return MacroExpansions() }
+    return MacroExpansions.load(folder: MacroExpansions.standardFolder, files: files, owned: true)
+}
+
 /// Runs the analysis, with type facts when an index store was given or built.
 func analyze(_ options: Options) throws -> Analysis {
     let t0 = Date()
@@ -293,7 +311,9 @@ func analyze(_ options: Options) throws -> Analysis {
     }
     let t1 = Date()
     if options.timings { note("loaded index and \(inputs.count) files in \(seconds(since: t0)) s") }
-    let (analysed, sites, provenance) = Analyzer.analyzeFull(inputs, config: config, index: handle)
+    let expansions = macroExpansions(options, files: inputs.map(\.path), indexed: handle != nil)
+    let (analysed, sites, provenance) = Analyzer.analyzeFull(
+        inputs, config: config, index: handle, expansions: expansions)
     var report = analysed
     if options.timings { note("analysed in \(seconds(since: t1)) s") }
     report.diagnostics = DiagnosticOptions.apply(severities, to: report.diagnostics)

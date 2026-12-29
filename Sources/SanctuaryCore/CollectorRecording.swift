@@ -153,7 +153,7 @@ extension Collector {
                 CallSite(
                     loc: here, kind: .bare, qualifier: nil, name: "<expression>", labels: labels,
                     display: "(\(callee.trimmedDescription.prefix(30)))" + sig,
-                    nameLoc: n.leftParen.map { loc($0) } ?? here))
+                    nameLoc: n.leftParen.map { loc($0) } ?? here, callee: value(callee)))
         }
     }
 }

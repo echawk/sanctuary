@@ -7,13 +7,14 @@ with fixture tests and mutation tests in which a real effect, routed through the
 caught.
 
 Done since this was written: 3 (the rule), 4 (the fail-closed part), 5, 6, 7 and most of 8; see the notes under each.
-Order of what is left: 1, 2, 8 (macros), 4 (more catalog entries), 9.
+Order of what is left: 2, 4 (more catalog entries), 1 (syntactic mode), 9.
 
 ## 1. Closures passed through ordinary functions (partly done: see decision 22)
 
 **Done (index mode):** closure-literal parameters, stored closures that call a parameter, forwarding hops, recursion and
-the pool shape, with `ClosureFlowTests`. **Not done:** syntactic mode; parameters stored from a method (the index omits
-the reference); `why` lists the value nodes it reaches but not a separate "argument" hop line.
+the pool shape, with `ClosureFlowTests`; parameters stored from a method, stored functions that are passed on, bound to a
+name, copied or kept in a collection, a lock or an enum's payload (decision 28), with `StoredClosureTests`. **Not done:**
+syntactic mode; `why` lists the value nodes it reaches but not a separate "argument" hop line.
 
 **Today.** A closure parameter that a function calls is effect-polymorphic at that function (Koka style). A
 closure that is forwarded to another function, or stored, loses that link, and the call becomes `.unknown`.
@@ -153,9 +154,10 @@ unrelated call.
 
 ## 8. Constructs not yet in the matrix
 
-**Done:** noncopyable types, parameter packs and distributed actors ([language.md](language.md)). **Not done:** the
-expansion of the project's own macros, which is `.unknown`; key paths to methods and `yielding` accessors, which the
-parser release in use rejects.
+**Done:** noncopyable types, parameter packs, distributed actors, key paths to methods and `yielding` accessors, and the
+code of the project's own macros, from the expansions that a debug build saves (decision 29); see
+[language.md](language.md). **Not done:** macros in a default argument or in the initial value of a stored property,
+whose code the compiler does not save.
 
 **Semantics.**
 

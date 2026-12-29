@@ -39,13 +39,25 @@ extension Collector {
         funcStack.append(f)
     }
 
-    func accessorSpec(_ owner: Owner, specifier: String, at here: SourceLoc) -> NodeSpec? {
-        switch specifier {
-        case "get", "_read", "unsafeAddress": return owner.spec(.getter, accessor: "get", at: here)
-        case "set", "_modify", "unsafeMutableAddress": return owner.spec(.setter, accessor: "set", at: here)
-        case "willSet", "didSet": return owner.spec(.observer, accessor: specifier, at: here)
-        default: return nil
+    /// The accessors that read, with those that lend the value to the reader (`_read`, `yielding borrow`).
+    static let readers: Set<String> = [
+        "get", "_read", "read", "borrow", "unsafeAddress", "addressWithOwner", "addressWithNativeOwner",
+    ]
+    static let writers: Set<String> = [
+        "set", "_modify", "modify", "mutate", "unsafeMutableAddress", "mutableAddressWithOwner",
+        "mutableAddressWithNativeOwner",
+    ]
+
+    static let accessors = readers.union(writers).union(["willSet", "didSet", "init"])
+
+    func accessorSpec(_ owner: Owner, specifier: String, at here: SourceLoc) -> NodeSpec {
+        if Self.readers.contains(specifier) { return owner.spec(.getter, accessor: "get", at: here) }
+        if specifier == "willSet" || specifier == "didSet" {
+            return owner.spec(.observer, accessor: specifier, at: here)
         }
+        // An `init` accessor runs for the first write, in an initialiser. A word that is new here is read as a write
+        // and, in `visit(AccessorDeclSyntax)`, marked as code the analysis does not know.
+        return owner.spec(.setter, accessor: specifier == "init" ? "init" : "set", at: here)
     }
 
     /// Starts the nodes of a property or subscript declaration. A stored property with an initialiser
@@ -69,8 +81,8 @@ extension Collector {
             funcStack.removeLast()
         case .accessors(let list):
             accessorOwner = owner
-            let explicit = ["get", "set", "_read", "_modify"]
-            if initializer, !list.contains(where: { explicit.contains($0.accessorSpecifier.text) }) {
+            let computed = Self.readers.union(Self.writers)
+            if initializer, !list.contains(where: { computed.contains($0.accessorSpecifier.text) }) {
                 begin(owner.spec(.propertyInit, accessor: "init", at: here))
                 pushed = true
             }

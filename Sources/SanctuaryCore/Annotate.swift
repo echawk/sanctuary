@@ -118,7 +118,7 @@ public enum Annotator {
 
         for input in inputs where input.package == nil {
             guard let pending = pendingByFile[input.path] else { continue }
-            let tree = Parser.parse(source: input.text)
+            let tree = SourceParser.parse(input.text)
             let rewriter = AnnotationRewriter(path: input.path, tree: tree, pending: pending)
             let edited = rewriter.rewrite(tree).as(SourceFileSyntax.self) ?? tree
             plan.unplaced += rewriter.pending.keys.sorted { ($0.line, $0.column) < ($1.line, $1.column) }
@@ -142,7 +142,7 @@ public enum Annotator {
         // Parsed from text, so the node carries no trivia of its own. After an import the new line starts with a
         // newline; with no import the new line ends with one, since nothing else ends it.
         guard
-            let parsed = Parser.parse(source: "import Sanctuary").statements.first?.item.as(
+            let parsed = SourceParser.parse("import Sanctuary").statements.first?.item.as(
                 ImportDeclSyntax.self)
         else { return file }
         var decl = parsed.with(
@@ -317,7 +317,7 @@ private final class AnnotationRewriter: SyntaxRewriter {
 
     /// The attribute `text` (`@Pure` or `@Effects(...)`), parsed from its spelling; nil when it does not parse.
     static func annotationAttribute(_ text: String) -> AttributeSyntax? {
-        let parsed = Parser.parse(source: "\(text)\nfunc _sanctuary() {}\n")
+        let parsed = SourceParser.parse("\(text)\nfunc _sanctuary() {}\n")
         guard let decl = parsed.statements.first?.item.as(FunctionDeclSyntax.self),
             case .attribute(let attr)? = decl.attributes.first
         else { return nil }

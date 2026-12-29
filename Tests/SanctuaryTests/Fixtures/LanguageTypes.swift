@@ -116,3 +116,25 @@ struct Raw { unowned(unsafe) let box: Box }
 func unownedUnsafeBad(_ r: Raw) -> Int { r.box.k }  // expect: unsafe
 final class Tuned { dynamic func rate() -> Int { 1 }; @inline(__always) func fixed() -> Int { 1 } }
 func dynamicBad(_ t: Tuned) -> Int { t.rate() }  // expect: unknown
+
+struct Tracked {
+    var kept: Int
+    var loud: Int {
+        @storageRestrictions(initializes: kept)
+        init(first) { print("first"); kept = first }  // expect: log
+        get { kept }  // expect: pure
+        set { kept = newValue }  // expect: pure
+    }
+    init(_ n: Int) { loud = n }  // expect: log
+}
+struct Memberwise {
+    var kept: Int
+    var loud: Int {
+        @storageRestrictions(initializes: kept)
+        init(first) { print("first"); kept = first }  // expect: log
+        get { kept }  // expect: pure
+    }
+}
+func initAccessorOK(_ t: Tracked) -> Int { t.loud }  // expect: pure
+func initAccessorBad() -> Tracked { Tracked(1) }  // expect: log
+func initAccessorMemberwiseBad() -> Memberwise { Memberwise(loud: 1) }  // expect: log

@@ -5,7 +5,7 @@ extension Solver {
     // MARK: require_annotations
 
     func needsAnnotation(_ f: FuncInfo) -> Bool {
-        guard f.hasBody, !f.isDependency,
+        guard f.hasBody, !f.isDependency, !isWrittenByMacro(f),
             config.effectiveRequireAnnotations.contains(where: { globMatches($0, f.loc.file) })
         else {
             return false

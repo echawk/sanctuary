@@ -11,7 +11,7 @@ import Testing
         "CoverageWrappers", "CoverageSwiftUI", "CoverageConditional", "CoverageBuilders",
         "CoverageKeyPaths", "CoverageDeclarations", "CoverageLiterals",
         "LanguageBasics", "LanguageFunctions", "LanguageTypes", "LanguageProtocols", "LanguageConcurrency",
-        "LanguageMore", "LanguageNext",
+        "LanguageMore", "LanguageNext", "LanguageMacros", "LanguageMessages",
     ]
 
     @Test(arguments: fixtures)

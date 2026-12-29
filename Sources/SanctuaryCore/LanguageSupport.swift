@@ -87,7 +87,7 @@ extension Collector {
     /// `#name(...)`: the expansion is generated code. The macros above are known; any other is an unknown callee.
     func noteMacro(_ name: TokenSyntax, at node: some SyntaxProtocol) {
         guard let f = funcStack.last, !LanguageSupport.pureMacros.contains(name.text) else { return }
-        noteUnknown("#\(name.text)", at: node, in: f)
+        f.macros.append((name.text, loc(name)))
     }
 }
 
@@ -95,6 +95,9 @@ extension Solver {
     /// The `.unknown` of every construct in `f` that the analysis does not model, unless the project vouches for it
     /// in its catalog (`symbol: "#name"`).
     func collectUnmodelled(_ f: FuncInfo) {
+        for (name, at) in f.macros where !facts.readMacros.contains(LocKey(at)) {
+            f.unmodelled.append(("#\(name)", at))
+        }
         for (what, at) in f.unmodelled {
             let site = CallSite(
                 loc: at, kind: .bare, qualifier: nil, name: what, labels: nil, display: what)

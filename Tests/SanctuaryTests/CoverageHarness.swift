@@ -49,10 +49,17 @@ enum CoverageHarness {
         mode: String, report: Report
     )] {
         var out = [(mode: "syntactic", report: Analyzer.analyze([SourceInput(path: path, text: source)]))]
-        if IndexHarness.available, !path.contains("Next") {
-            out.append((mode: "index", report: try IndexHarness.analyze(source)))
+        if IndexHarness.available, !path.contains("Next"), !path.contains("Macros") || MacroHarness.available
+        {
+            out.append((mode: "index", report: try indexed(source, path: path)))
         }
         return out
+    }
+
+    private static func indexed(_ source: String, path: String) throws -> Report {
+        if path.contains("Macros") { return try MacroHarness.analyze(source).report }
+        if path.contains("Messages") { return try MessageHarness.analyze(source) }
+        return try IndexHarness.analyze(source)
     }
 
     /// Mismatches between the expectations in `source` and the reports; empty when all agree.

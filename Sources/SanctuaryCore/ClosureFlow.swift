@@ -36,9 +36,8 @@ extension Solver {
     }
 
     /// A call of a closure literal's parameter whose arguments are all visible: an edge to each of them.
-    func knownLiteralParameterCall(_ site: CallSite, in f: FuncInfo, owner: FuncInfo, _ ix: IndexData) -> Bool
-    {
-        guard let nodes = literalParameterValues(site, in: f, ix) else { return false }
+    func knownLiteralParameterCall(_ site: CallSite, owner: FuncInfo) -> Bool {
+        guard let at = site.nameLoc, let nodes = indexState.literalValues[LocKey(at)] else { return false }
         addEdge(owner, site, nodes)
         return true
     }
@@ -46,8 +45,6 @@ extension Solver {
     /// The values of the parameter of a closure literal that `site` calls: the arguments written where the receiving
     /// function calls the literal. Nil when any of them is not visible.
     func literalParameterValues(_ site: CallSite, in f: FuncInfo, _ ix: IndexData) -> [FuncInfo]? {
-        ensureReferences(ix)
-        ensureReferences(ix)
         guard site.kind == .bare, site.qualifier == nil, site.labels != nil else { return nil }
         let name = site.name
         var literal: ClosureLiteral?

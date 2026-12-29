@@ -50,7 +50,9 @@ with the compiler's own: the Swift index store written by a debug build.
    Swift USRs are demangled by the toolchain's `swift-demangle` in one batch; Objective-C and C USRs are
    parsed (`c:objc(cs)NSFileManager(im)currentDirectoryPath` is `Foundation.FileManager.currentDirectoryPath`,
    `NSTask` is `Foundation.Process`). No entry means `.unknown`, counted in the trust report.
-5. Calls the index does not record (a closure parameter called as `f()`, a stored closure) are found
+5. The index records what a macro's code uses and declares at the `#` or `@` of the macro's use. When the code itself is
+   at hand (decision 29), each such symbol goes to the name in the code that spells it, and steps 1 to 4 apply to it.
+6. Calls the index does not record (a closure parameter called as `f()`, a stored closure) are found
    syntactically and are `.unknown`, except calls of local functions, whose bodies already count in
    the enclosing declaration.
 

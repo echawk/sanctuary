@@ -148,19 +148,20 @@ public enum Analyzer {
     /// Parses `inputs` on all cores, in input order.
     private static func parseAll(_ inputs: [SourceInput]) -> [SourceFileSyntax] {
         // Small runs (the unit tests, which already run in parallel) parse in place.
-        if inputs.count < parallelParseMinimum { return inputs.map { Parser.parse(source: $0.text) } }
+        if inputs.count < parallelParseMinimum { return inputs.map { SourceParser.parse($0.text) } }
         let slots = Locked([SourceFileSyntax?](repeating: nil, count: inputs.count))
         DispatchQueue.concurrentPerform(iterations: inputs.count) { i in
-            let tree = Parser.parse(source: inputs[i].text)
+            let tree = SourceParser.parse(inputs[i].text)
             slots.withLock { $0[i] = tree }
         }
         return slots.withLock { $0.compactMap { $0 } }
     }
 
     public static func analyze(
-        _ inputs: [SourceInput], config: Config = Config(), index: IndexHandle? = nil
+        _ inputs: [SourceInput], config: Config = Config(), index: IndexHandle? = nil,
+        expansions: MacroExpansions = MacroExpansions()
     ) -> Report {
-        analyzeWithSites(inputs, config: config, index: index).report
+        analyzeFull(inputs, config: config, index: index, expansions: expansions).report
     }
 
     /// The report, and the declarations `sanctuary annotate` works on (see `AnnotationSite`).
@@ -173,15 +174,21 @@ public enum Analyzer {
 
     /// `analyzeWithSites`, and the solved graph for `sanctuary why`.
     public static func analyzeFull(
-        _ inputs: [SourceInput], config: Config = Config(), index: IndexHandle? = nil
+        _ inputs: [SourceInput], config: Config = Config(), index: IndexHandle? = nil,
+        expansions: MacroExpansions = MacroExpansions()
     ) -> (report: Report, sites: [AnnotationSite], provenance: Provenance) {
         var facts = ProgramFacts()
+        var expanded: [String: ExpandedSource] = [:]
         var parseErrors: [Diagnostic] = []
         for chunk in stride(from: 0, to: inputs.count, by: parseChunk) {
             let batch = Array(inputs[chunk..<min(chunk + parseChunk, inputs.count)])
             let trees = parseAll(batch)
-            for (input, tree) in zip(batch, trees) {
-                if input.package == nil { parseErrors += parseDiagnostics(tree, path: input.path) }
+            for (input, written) in zip(batch, trees) {
+                if input.package == nil { parseErrors += parseDiagnostics(written, path: input.path) }
+                let source = ExpandedSource(
+                    path: input.path, text: input.text, tree: written, expansions: expansions)
+                expanded[input.path] = source
+                let tree = source?.tree ?? written
                 let pure = input.package == nil && config.defaultPure.contains { globMatches($0, input.path) }
                 let first = facts.funcs.count
                 let c = Collector(
@@ -194,10 +201,13 @@ public enum Analyzer {
                 if let pkg = input.package { for f in facts.funcs[first...] { f.package = pkg } }
             }
         }
-        let solver = Solver(facts: facts, config: config, index: index?.data)
+        let sources = expanded.values.sorted { $0.path < $1.path }
+        let reading = MacroReading(sources, roles: facts.macroRoles, index: index?.data)
+        facts.apply(reading)
+        let solver = Solver(facts: facts, config: config, index: reading.index, sources: expanded)
         var report = solver.run()
         report.parseErrors = parseErrors
-        return (report, solver.annotationSites(), Provenance(solver))
+        return (report, solver.annotationSites().compactMap(solver.inFile), Provenance(solver))
     }
 
     private static func parseDiagnostics(_ tree: SourceFileSyntax, path: String) -> [Diagnostic] {

@@ -22,7 +22,7 @@ extension Solver {
                 TrustAssumption(
                     kind: "unchecked", symbolOrFunction: f.qualifiedName,
                     effects: (f.declared ?? []).sorted(), reason: reason,
-                    locOrConfig: "\(f.loc.file):\(f.loc.line)"))
+                    locOrConfig: "\(f.loc.file):\(inFile(f.loc).line)"))
         }
         for e in config.assume {
             out.append(

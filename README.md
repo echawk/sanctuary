@@ -44,6 +44,7 @@ sanctuary check [--config .sanctuary.yml] [--json report.json] [--report]
                 [--baseline file [--update-baseline]]
                 [--index-store dir | --build package [--target name]] [--scratch dir]
                 [--dependencies all|none|name,name] [--build-root dir] [--timings]
+                [--macro-expansions dir|none]
                 [-Werror group] [-Wwarning group] [-warnings-as-errors] [-suppress-warnings]
                 [-strict-effects=minimal|targeted|complete] <paths...>
 sanctuary assumptions [--config f] [index options] [--all] <paths...>
@@ -65,6 +66,7 @@ sanctuary dump-index <store> <files...>
 | `--scratch dir` | writable directory for temporary files; default `<store>/../sanctuary-scratch` |
 | `--dependencies sel` | with an index: infer effects from the sources of the dependency packages: `all`, `none` (default) or package names separated by commas; the config key is `dependencies:` (see "Dependencies") |
 | `--build-root dir` | the SwiftPM scratch folder that holds `workspace-state.json` and `checkouts/`; default: the nearest folder above the index store that has one |
+| `--macro-expansions dir` | the code that macros wrote, as a debug build saves it; default with an index: `swift-generated-sources` in the temporary folder. `none` reads none (see "Macros") |
 | `--timings` | print the time of the index load and of the analysis to stderr |
 | `--baseline file` | fail only on violations the file does not list |
 | `--update-baseline` | rewrite the baseline from the current violations and exit 0 |
@@ -120,7 +122,8 @@ wwarning: [MissingEffectAnnotation]                               # keep these a
 
 `.unknown` is the top effect: it implies every effect. Lack of information is `.unknown`, never `.io`:
 an unknown callee, an unannotated public protocol requirement or `open` member, a closure of unknown origin, a macro
-or result builder without source, and any syntax the checker does not know (decision 24). Only `@Effects(.unknown)` accepts it. `.io` means known I/O only (`readLine`, `Process`).
+whose code was not read, a result builder without source, and any syntax the checker does not know (decision 24). Only
+`@Effects(.unknown)` accepts it. `.io` means known I/O only (`readLine`, `Process`).
 
 `-strict-effects=<level>` (or `strict_effects:` in the config; the flag wins) chooses how strict that is:
 
@@ -397,31 +400,33 @@ function, whether or not they run there.
 
 ## Closure values
 
-A closure literal body and a function reference (`g(f)`, `map(String.init)`) are charged to the function
-where they are written. Calling a value whose origin is known adds nothing, because its effects are already
-counted where it was made. Known origin means a function-typed parameter (also through a typealias), a
-local `let` bound to a closure literal or key path, and a local `let` bound to a function reference that
-resolves to a source function or a catalog entry. So a caller sees the effects of `g` plus the effects of
-its argument (effect polymorphism, Koka style). A local bound to an opaque expression, and a non-function-typed
-parameter called as a function stay unknown (`.unknown`).
+A closure literal body and a function reference (`g(f)`, `map(String.init)`) are charged to the function where they
+are written. Calling a value whose origin is known adds nothing, because its effects are already counted where it was
+made. Known origin means a function-typed parameter (also through a typealias), a local `let` bound to a closure
+literal or key path, and a local `let` bound to a function reference that resolves to a source function or a catalog
+entry. So a caller sees the effects of `g` plus the effects of its argument (effect polymorphism, Koka style). A local
+`let` that takes a function out of a property, a parameter or an enum's payload adds nothing when it is called either
+(see the next section). A local bound to an opaque expression, and a non-function-typed parameter called as a function
+stay unknown (`.unknown`).
 
 ### Stored closure properties (index mode)
 
-A call through a stored closure property (`config.clock()`) is `.unknown`, because the value is set elsewhere.
-It is resolved to the union of the effects of every value the property can hold, when the analysed sources show
-all of them:
+A function value costs where it is obtained. One that is kept in a property is obtained where the property is read, so
+`config.clock()`, `run(config.clock)` and `let f = config.clock` all have the effects of every value that `clock` can
+hold, and so has `case .run(let f)` for an enum with a function in its payload. That is `.unknown`, unless the analysed
+sources show all the values:
 
-- The property is a stored `let`, or a `private` or `fileprivate` `var` (or `private(set)`), with no accessor,
-  property wrapper or `lazy`. A public or internal `var` can be written from anywhere, so it stays `.unknown`.
-- Every value is a closure literal, a function reference (`Date.init`, `self.record`), `nil`, or a parameter of an
-  initialiser. The values are the initial value, every assignment (the index lists each write, and each must be a
-  plain `x = value`; `+=`, `inout`, key paths, `x = a ?? b` and a copy from another property are not), and, for a
-  struct that declares no initialiser of its own, the memberwise initialiser's argument at every call.
-- An initialiser parameter takes the union of its argument at every call site of the initialiser (or its default
-  value). A call site that passes another initialiser's parameter is followed. All call sites must be visible: an
-  initialiser declared `public`, `open` or `package` in the project can be called from outside, so it stays
-  `.unknown`; one in a dependency is visible when `--dependencies all` analyses every package. An initialiser that
-  implements a protocol requirement, or is used as a value (`map(Hook.init)`), stays `.unknown`.
+- The property is a stored `let`, or a `var` that other modules cannot set, with no accessor, property wrapper or
+  `lazy`. It may hold one function, an optional, a collection of functions, or a lock around one of these.
+- Every value is a closure literal, a function reference (`Date.init`, `self.record`), `nil`, a parameter, a local
+  constant, another such property, or a choice between them (`a ?? b`, `c ? a : b`). The values are the initial value,
+  whatever a mention of the property puts in (`x = value`, `xs.append(value)`, `lock.withLock { $0 = value }`), and,
+  for a struct that declares no initialiser of its own, the memberwise initialiser's argument at every call. A mention
+  that may put in something the source does not show (`inout`, a key path) makes the property `.unknown`.
+- A parameter takes the union of its argument at every call site of its function or initialiser (or its default value).
+  All call sites must be visible: a function declared `public`, `open` or `package` in the project can be called from
+  outside, so it stays `.unknown`; one in a dependency is visible when `--dependencies all` analyses every package. A
+  function that implements a protocol requirement, or is used as a value (`map(Hook.init)`), stays `.unknown`.
 - A closure that calls a closure parameter of its enclosing function takes that parameter's arguments at every call of the
   function (see "Closure parameters that flow on" below). A closure that calls a local closure or local function, or
   uses the parameter for more than a call, stays `.unknown`.
@@ -451,9 +456,21 @@ reach a call that did not write the closure:
 A call chain that returns to a function it started from adds nothing new, so recursion and mutual recursion end at the
 least fixpoint. Anything else is `.unknown`: a closure that is stored, captured by a local type, shadowed by a local
 binding, called through an optional (`op?()`), passed to a function the sources do not define, or whose function has
-unseen callers. The index records no reference to a function-typed parameter assigned to a property inside a method,
-so that flow stays `.unknown` too. `sanctuary why` shows the call, then each `closure written at ...` node it reaches.
+unseen callers. `sanctuary why` shows the call, then each `closure written at ...` node it reaches.
 Decision 22 in [docs/design.md](docs/design.md).
+
+### Macros
+
+The code that a macro writes is analysed like the rest, in index mode, when the build saved it. A build with debug
+information does: `sanctuary` reads the folder `swift-generated-sources` in the temporary folder (`$TMPDIR`) that the
+build ran with, or the one that `--macro-expansions` names. Each finding is reported at the macro's use.
+
+A macro whose code cannot be read, or whose code does not name everything that the index saw there, is `.unknown`: in
+syntactic mode, after a release build, when the file is newer than the saved code, and where the compiler saves none (a
+default argument, the initial value of a stored property). If macros show as `.unknown` after a debug build, the folder
+was emptied since, as systems do with temporary files: build the target again from clean. A `catalog:` entry for `#name`
+or `@Name` vouches for a macro without reading it. `--macro-expansions none` turns the reading off. Decision 29 in
+[docs/design.md](docs/design.md).
 
 ### SwiftUI (catalog)
 
@@ -609,8 +626,11 @@ See [`docs/index-store.md`](docs/index-store.md) for the details, the cost and t
   local bound to a closure or function reference, and a `callAsFunction` receiver are not: see
   "Closure values"). A framework callback into a user conformance is the union of the source
   implementations, filtered by conformance (see `docs/coverage.md`). Multiple violations of one effect in a
-  function count once; a macro of the project is `.unknown`, because its expansion is not read. A property wrapper from outside the
-  analysed files that is not in the built-in list is an unknown callee at each use.
+  function count once. A property wrapper from outside the analysed files that is not in the built-in list is an unknown
+  callee at each use.
+- Both modes: a macro whose code was not read is `.unknown` (see "Macros"). So is an Objective-C message or a
+  key whose name is a value (`perform(name)`, `value(forKey:)`): it is known only when the program runs. Other than
+  that, `docs/language.md` lists every core feature of Swift as covered.
 - Traps and termination are not effects: a pure function may stop the program or run forever (`docs/language.md`).
 - `docs/coverage.md` lists every Swift construct a real-world codebase uses with its status (`covered`, `covered-io`, `gap`).
 - Dependencies: code the build did not compile (another platform, an inactive `#if` branch) is read by name inside

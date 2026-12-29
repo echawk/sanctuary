@@ -133,9 +133,7 @@ final class Collector: SyntaxAnyVisitor {
     }
 
     override func visit(_ n: EnumCaseElementSyntax) -> SyntaxVisitorContinueKind {
-        facts.enumCases.insert(n.name.text)
-        let payload = n.parameterClause?.parameters.map(\.type.trimmedDescription) ?? []
-        facts.payloads[typeStack.last ?? "", default: []] += payload
+        noteEnumCase(n)
         return .skipChildren
     }
 
@@ -196,7 +194,9 @@ final class Collector: SyntaxAnyVisitor {
         if !wrappers.isEmpty {
             facts.wrappedProps.append(
                 WrappedProp(
-                    owner: typeStack.last, name: id.identifier.text, attributes: wrappers, loc: loc(id)))
+                    owner: typeStack.last, name: id.identifier.text, attributes: wrappers,
+                    attributeLocs: decl.attributes.compactMap { $0.as(AttributeSyntax.self) }
+                        .map { loc($0.attributeName) }, loc: loc(id)))
         }
         noteStoredProperty(
             n, id: id, decl: decl, wrapped: wrappers.contains { !Self.plainAttributes.contains($0) })
@@ -231,9 +231,9 @@ final class Collector: SyntaxAnyVisitor {
     override func visit(_ n: AccessorDeclSyntax) -> SyntaxVisitorContinueKind {
         nested += 1
         var pushed = false
-        if n.body != nil, let owner = scopes.last?.owner,
-            var spec = accessorSpec(owner, specifier: n.accessorSpecifier.text, at: loc(n.accessorSpecifier))
-        {
+        let word = n.accessorSpecifier.text
+        if n.body != nil, let owner = scopes.last?.owner {
+            var spec = accessorSpec(owner, specifier: word, at: loc(n.accessorSpecifier))
             spec.attrs = [owner.attrs, n.attributes]
             if let p = n.parameters?.name.text { spec.paramNames.append(p) }
             begin(spec)
@@ -245,6 +245,7 @@ final class Collector: SyntaxAnyVisitor {
             let words = n.modifiers.map(\.name.text)
             f.isMutating = words.contains("mutating") || (f.kind != .getter && !words.contains("nonmutating"))
             f.isOpenMember = ownerIsOpen
+            if !Self.accessors.contains(word) { noteUnknown("accessor '\(word)'", at: n, in: f) }
         }
         return .visitChildren
     }
@@ -298,10 +299,16 @@ final class Collector: SyntaxAnyVisitor {
     override func visit(_ n: IdentifierPatternSyntax) -> SyntaxVisitorContinueKind {
         funcStack.last?.locals.insert(n.identifier.text)
         funcStack.last?.shadowing.insert(n.identifier.text)
+        noteValueBinding(n)
+        return .visitChildren
+    }
+    override func visit(_ n: ClosureCaptureSyntax) -> SyntaxVisitorContinueKind {
+        noteCaptures(n)
         return .visitChildren
     }
     override func visit(_ n: ClosureParameterSyntax) -> SyntaxVisitorContinueKind {
         funcStack.last?.locals.insert((n.secondName ?? n.firstName).text)
+        bind(n.secondName ?? n.firstName, .unseen)
         if let t = n.type, Syntactic.isFunctionType(t) {
             funcStack.last?.closureParams.insert((n.secondName ?? n.firstName).text)
         }
@@ -309,6 +316,7 @@ final class Collector: SyntaxAnyVisitor {
     }
     override func visit(_ n: ClosureShorthandParameterSyntax) -> SyntaxVisitorContinueKind {
         funcStack.last?.locals.insert(n.name.text)
+        bind(n.name, .unseen)
         return .visitChildren
     }
 
@@ -378,7 +386,14 @@ final class Collector: SyntaxAnyVisitor {
         return .visitChildren
     }
 
+    /// `@attached(member) macro Name()`: the roles say what kind of code the macro may write.
+    override func visit(_ n: MacroDeclSyntax) -> SyntaxVisitorContinueKind {
+        noteRoles(of: n)
+        return .skipChildren
+    }
+
     override func visit(_ n: MacroExpansionExprSyntax) -> SyntaxVisitorContinueKind {
+        noteSelector(n)
         noteMacro(n.macroName, at: n)
         return .visitChildren
     }
@@ -388,8 +403,15 @@ final class Collector: SyntaxAnyVisitor {
         return .visitChildren
     }
 
+    /// `x as! () -> Int` finds a function in a value that did not say it holds one.
+    override func visit(_ n: UnresolvedAsExprSyntax) -> SyntaxVisitorContinueKind {
+        noteCast(n)
+        return .visitChildren
+    }
+
     /// `case pattern:` compares with `~=`.
     override func visit(_ n: ExpressionPatternSyntax) -> SyntaxVisitorContinueKind {
+        noteCasePattern(n.expression)
         if let f = funcStack.last {
             f.calls.append(
                 CallSite(
@@ -472,6 +494,9 @@ final class Collector: SyntaxAnyVisitor {
             record(call: n, in: f)
             noteTaskGroup(n, in: f)
             noteOrder(of: n)
+            noteLentContainer(n)
+            noteLabels(n)
+            noteMessage(n)
         }
         return .visitChildren
     }

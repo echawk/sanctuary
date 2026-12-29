@@ -43,6 +43,12 @@ extension Syntactic {
         return .unknown
     }
 
+    /// The expression that `e` has the value of: without `try`, `await`, `!`, `?`, ownership words and parentheses.
+    static func passedThrough(_ e: ExprSyntax) -> ExprSyntax? {
+        e.is(InOutExprSyntax.self) || e.as(TupleExprSyntax.self)?.elements.first?.label != nil
+            ? nil : transparentOperand(e)
+    }
+
     /// `T(...)`: the expression makes a new value.
     static func constructs(_ e: ExprSyntax) -> Bool {
         if let inner = transparentOperand(e) { return constructs(inner) }

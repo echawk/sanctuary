@@ -56,6 +56,8 @@ struct CallSite {
     var decodes: String?
     /// The argument expressions, parallel to `labels`; empty for a reference.
     var args: [ValueExpr] = []
+    /// The value called, when the callee is an expression without a name (`(a ?? b)()`, `lock.withLock { $0 }?()`).
+    var callee: ValueExpr?
     /// `x.first?()` and `x.first!()` call the value that `x.first` holds, whatever a method of that name does.
     var callsValue = false
     var isReference: Bool { labels == nil }
@@ -79,6 +81,10 @@ struct ValueExpr {
         case closure, nilLiteral
         /// A bare name or a member reference: a function, a parameter or a variable; the index says which.
         case name
+        /// One of `parts`: `a ?? b`, `c ? a : b`, an array or dictionary literal.
+        case either
+        /// What the container `parts[0]` holds: `a[0]`, `a.first`, `lock.withLock { $0 }`.
+        case element
         case other
     }
     var kind: Kind
@@ -87,6 +93,47 @@ struct ValueExpr {
     var nameLoc: SourceLoc?
     /// What the syntax shows about its type.
     var shape = ValueShape.unknown
+    var parts: [ValueExpr] = []
+    /// The function the expression is written in, by its place in `ProgramFacts.funcs`: a bare name that the index
+    /// says nothing about is a parameter or local of it.
+    var scope: Int?
+
+    static var unseen: ValueExpr { ValueExpr(kind: .other, region: .none) }
+
+    init(
+        kind: Kind, region: SourceRegion, nameLoc: SourceLoc? = nil, shape: ValueShape = .unknown,
+        parts: [ValueExpr] = [], scope: Int? = nil
+    ) {
+        self.kind = kind
+        self.region = region
+        self.nameLoc = nameLoc
+        self.shape = shape
+        self.parts = parts
+        self.scope = scope
+    }
+
+    init(either parts: [ValueExpr]) {
+        self.init(kind: .either, region: parts.first?.region ?? .none, parts: parts)
+    }
+
+    init(elementOf container: ValueExpr) {
+        self.init(kind: .element, region: container.region, parts: [container])
+    }
+}
+
+/// How a local constant gets the function it holds (FunctionValues.swift).
+struct ValueBinding {
+    enum Origin {
+        case value(ValueExpr)
+        /// `if let f`: the optional of the same name outside.
+        case unwrapped(ValueExpr)
+        /// `case .run(let f)`: the payload `index` of `count` of the case named at `caseLoc`.
+        case payload(caseLoc: SourceLoc, name: String, index: Int, count: Int)
+        /// Anything else: a `var`, a closure's parameter, a tuple element.
+        case unseen
+    }
+    var origin: Origin
+    var loc: SourceLoc
 }
 
 /// A stored property: what the checker needs to see every value its closure may hold (StoredClosures.swift).
@@ -99,9 +146,16 @@ struct StoredProp {
     var isStatic: Bool
     /// Stored, with no accessors, wrapper or `lazy`.
     var plain: Bool
-    /// Writes are confined to the file: `private`, `fileprivate`, or a setter that is.
-    var writesInFile: Bool
-    var optionalType: Bool
+    /// Every write is in the analysed sources: the setter is not `public`, `open` or `package`.
+    var writesVisible: Bool
+    /// The type as written; nil when the initial value gives it.
+    var typeText: String?
+    /// Set once: a `let`, unless it is a lock or another object whose contents change.
+    var isConstant: Bool {
+        isLet && (typeText.map { !$0.contains("<") } ?? (initializer?.kind == .closure))
+    }
+    /// A `var` of optional type without an initial value holds `nil`.
+    var startsAsNil: Bool { initializer == nil && ["?", "!"].contains(typeText?.last) }
     var initializer: ValueExpr?
 }
 
@@ -174,6 +228,8 @@ final class FuncInfo {
     var localTypes: Set<String> = []
     /// Local `let` bindings of a reference to a function (`let f = Date.init`): the callee name, qualifier.
     var localFuncRefs: [String: (name: String, qualifier: String?)] = [:]
+    /// The local constants and closure captures, by name: what each may hold when it is a function.
+    var valueBindings: [String: [ValueBinding]] = [:]
     /// An initialiser declared `public`, `open` or `package` in a type that is: callers outside the analysed
     /// sources may exist.
     var isOpenInit = false
@@ -190,6 +246,10 @@ final class FuncInfo {
     var attributes: [(name: String, loc: SourceLoc)] = []
     /// Constructs in the body the analysis does not model (LanguageSupport.swift).
     var unmodelled: [(what: String, loc: SourceLoc)] = []
+    /// `#name(...)` for macros the analysis does not know, by the place of the name.
+    var macros: [(name: String, loc: SourceLoc)] = []
+    /// The type of each cast that is checked while the program runs.
+    var casts: [(type: String, loc: SourceLoc)] = []
     /// What the syntax shows about the type of each parameter and local.
     var bindings: [String: [ValueShape]] = [:]
     /// Names that cannot be assigned to: a write through one of them goes through a reference.
@@ -302,8 +362,6 @@ struct ProgramFacts {
     var wrappedProps: [WrappedProp] = []
     /// Stored properties declared in types, in source order.
     var storedProps: [StoredProp] = []
-    /// The value of each `lhs = rhs` assignment, by the position of the name written on the left.
-    var assignments: [LocKey: ValueExpr] = [:]
     /// Structs (`file#TypePath`) that declare an initialiser in their body: they have no memberwise one.
     var structsWithInit: Set<String> = []
     /// What each `typealias` stands for, and the written or initial type of each property by its owner's simple name.
@@ -328,13 +386,37 @@ struct ProgramFacts {
     var payloads: [String: [String]] = [:]
     /// Types with an attribute the analysis does not know: a macro may add members and accessors to them.
     var macroTypes: Set<String> = []
+    /// The unknown attributes on each type, by the place of the name; the roles of each macro the sources declare; and
+    /// the attributes whose macros have been read (MacroReading.swift).
+    var typeMacros: [String: [LocKey]] = [:]
+    var macroRoles: [String: Set<String>] = [:]
+    var readMacros: Set<LocKey> = []
     /// Types declared `@globalActor`: their name as an attribute isolates, it wraps nothing.
     var globalActors: Set<String> = []
     /// Names of properties, tuple elements and associated values: reading a stored one runs nothing.
     var memberNames: Set<String> = []
     var dynamicMemberTypes: Set<String> = []
+    /// What each mention of a property does with the functions in it, by the position of the name (StorageUse.swift).
+    var storageUses: [LocKey: StorageUse] = [:]
+    /// The payload types of each enum case, by the position of its name, and whether other modules can make one.
+    var caseDecls: [LocKey: EnumCaseDecl] = [:]
+    /// The type each `Name(...)` call makes, by the position of the name.
+    var madeNames: [LocKey: String] = [:]
+    /// `perform(#selector(...))`, by the place of `perform`, and the names inside each `#selector`.
+    var messages: [LocKey: SelectorMessage] = [:]
+    var selectorNames: Set<LocKey> = []
+    /// The names of enum cases in patterns, which make no value.
+    var casePatterns: Set<LocKey> = []
+    /// The container whose elements (or protected value) a closure literal is given, by the closure's position.
+    var lentContainers: [LocKey: ValueExpr] = [:]
     /// Every closure literal and its named parameters (ClosureFlow.swift).
     var closureLiterals: [ClosureLiteral] = []
+}
+
+struct EnumCaseDecl {
+    var name: String
+    var payload: [String]
+    var isOpen: Bool
 }
 
 /// A span of a source file, 1-based lines and UTF-8 columns.
@@ -342,6 +424,8 @@ struct SourceRegion {
     var file: String
     var start: (line: Int, column: Int)
     var end: (line: Int, column: Int)
+
+    static let none = SourceRegion(file: "", start: (0, 0), end: (0, 0))
 
     func contains(_ l: SourceLoc) -> Bool {
         guard l.file == file else { return false }
@@ -354,6 +438,8 @@ struct WrappedProp {
     var owner: String?
     var name: String
     var attributes: [String]
+    /// Where the attributes' names are.
+    var attributeLocs: [SourceLoc] = []
     /// The property name token.
     var loc: SourceLoc
 }

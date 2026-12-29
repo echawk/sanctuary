@@ -46,6 +46,22 @@ final class IndexData {
     var staleUnits = 0
     var staleFiles: [String] = []
 
+    /// Members that a macro wrote and whose code the analysis has not read (MacroReading.swift).
+    var unreadMacroSymbols: Set<String> = []
+
+    init(copying o: IndexData) {
+        occurrences = o.occurrences
+        definitions = o.definitions
+        overriders = o.overriders
+        names = o.names
+        parentOf = o.parentOf
+        typeKinds = o.typeKinds
+        scratch = o.scratch
+        cModules = o.cModules
+        staleUnits = o.staleUnits
+        staleFiles = o.staleFiles
+    }
+
     /// Canonical form of a path, so source paths and index paths compare equal (`/var` vs `/private/var`).
     static func canonical(_ path: String) -> String {
         URL(fileURLWithPath: path).resolvingSymlinksInPath().path

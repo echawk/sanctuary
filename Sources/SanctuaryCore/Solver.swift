@@ -62,10 +62,16 @@ final class Solver {
     /// What contained `unsafe` becomes once it crosses its package boundary: it keeps travelling, so that
     /// `sanctuary why` can show the hidden origin, but it is never part of an inferred set.
     static let hiddenUnsafe = "unsafe/hidden"
+    /// The files whose text was expanded (ExpandedSource.swift): positions are in that text until they are reported.
+    let sources: [String: ExpandedSource]
+    lazy var namedStorage = findNamedStorage()
     /// (caller id, callee id) of edges that a framework callback produced, for `sanctuary why`.
     var callbackPairs: Set<Int> = []
 
-    init(facts: ProgramFacts, config: Config, index: IndexData? = nil) {
+    init(
+        facts: ProgramFacts, config: Config, index: IndexData? = nil, sources: [String: ExpandedSource] = [:]
+    ) {
+        self.sources = sources
         self.facts = facts
         finalisers = Dictionary(
             grouping: facts.funcs.filter { $0.kind == .deinitializer }, by: { $0.typeName ?? "" })
@@ -90,7 +96,7 @@ final class Solver {
         }
         load(nil)
         solve()
-        return report()
+        return inFile(report())
     }
 
     /// Whether the index resolved `f` (its file is in the store and its definition was found).
@@ -118,7 +124,8 @@ final class Solver {
             } else {
                 scopes[pkg, default: NameScope()].byName[f.name, default: []].append(f)
             }
-            if f.kind == .propertyInit, !f.runsOnRead {
+            // The memberwise initialiser sets the stored properties and runs the `init` accessors.
+            if (f.kind == .propertyInit && !f.runsOnRead) || (f.kind == .setter && f.accessorName == "init") {
                 scopes[pkg, default: NameScope()].implicit[f.typeName ?? "", default: []].append(f)
             }
         }
@@ -192,6 +199,7 @@ final class Solver {
         collectNamedState(f)
         collectNamedOrder(f)
         collectUnknownReferences(f)
+        collectNamedFunctionValues(f)
         collectSyntaxOnly(f)
     }
 
@@ -199,6 +207,7 @@ final class Solver {
     func collectSyntaxOnly(_ f: FuncInfo) {
         collectUnmodelled(f)
         collectUnknownAttributes(f)
+        addCastFunctions(f)
         collectSyntacticState(f)
         collectUnorderedValues(f)
         addLocalWrappers(f)
@@ -213,6 +222,10 @@ final class Solver {
 
     /// Resolves one call site by name and records its edges and effects.
     func collectCall(_ site: CallSite, in f: FuncInfo) {
+        if let at = site.nameLoc, let targets = messageTargets(at: LocKey(at), in: f) {
+            addEdge(f, site, targets)
+            return
+        }
         let resolved = resolve(site, in: f)
         let unknown = resolved.unknown
         if unknown { countUnknown(site.display, in: f) }

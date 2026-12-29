@@ -1,5 +1,6 @@
 // swift-format-ignore-file
 // swiftlint:disable all
+import Synchronization
 import Distributed
 import Foundation
 
@@ -101,3 +102,18 @@ distributed actor Peer {
     distributed func ping() -> Int { 1 }  // expect: net
 }
 func distributedBad(_ p: Peer) async throws -> Int { try await p.ping() }  // expect: net
+
+@available(macOS 15, *)
+final class LockedSlot: Sendable {
+    private let quiet = Mutex<(@Sendable () -> Int)?>(nil)  // expect[index]: pure; expect[syntactic]: unknown
+    private let loud = Mutex(Kept())  // expect[index]: pure; expect[syntactic]: unknown
+    struct Kept { var run: (@Sendable () -> Int)?; var count = 0 }  // expect: pure
+    func setQuiet(_ f: @escaping @Sendable () -> Int) { quiet.withLock { $0 = f } }  // expect[index]: sharedState; expect[syntactic]: unknown
+    func setLoud(_ f: @escaping @Sendable () -> Int) { loud.withLock { $0.run = f } }  // expect[index]: sharedState; expect[syntactic]: unknown
+    func runQuiet() -> Int { quiet.withLock { $0 }?() ?? 0 }  // expect[index]: sharedState; expect[syntactic]: unknown
+    func runInside() -> Int { quiet.withLock { $0?() ?? 0 } }  // expect[index]: sharedState; expect[syntactic]: unknown
+    func runLoud() -> Int { let f = loud.withLock { $0.run }; return f?() ?? 0 }  // expect[index]: log, sharedState; expect[syntactic]: unknown
+}
+@available(macOS 15, *) func lockedStoreBad(_ s: LockedSlot) { s.setQuiet { 1 }; s.setLoud { noisy() } }  // expect[index]: log, sharedState; expect[syntactic]: log, unknown
+@available(macOS 15, *) func lockedQuietBad(_ s: LockedSlot) -> Int { s.runQuiet() + s.runInside() }  // expect[index]: sharedState; expect[syntactic]: unknown
+@available(macOS 15, *) func lockedLoudBad(_ s: LockedSlot) -> Int { s.runLoud() }  // expect[index]: log, sharedState; expect[syntactic]: unknown

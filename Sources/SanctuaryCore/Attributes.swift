@@ -9,7 +9,7 @@ enum KnownAttributes {
         "warn_unqualified_access", "abi", "_silgen_name", "_implementationOnly", "_specialize", "_marker",
         "_unsafeInheritExecutor", "_nonSendable", "_fixed_layout", "_eagerMove", "_noEagerMove", "_lifetime",
         "lifetime", "specialized", "diagnose", "testable", "exclusivity", "section", "used", "freestanding",
-        "attached", "Test",
+        "attached", "Test", "storageRestrictions",
         "Suite", "GKInspectable", "LLDBDebuggerFunction", "requires_stored_property_inits",
         "NSApplicationMain",
         "UIApplicationMain", "rethrows", "reasync", "noDerivative", "differentiable", "derivative",
@@ -49,6 +49,7 @@ extension Solver {
         if KnownAttributes.names.contains(name) || KnownAttributes.builders.contains(name)
             || WrapperCatalog.pureWrappers.contains(name) || facts.builderTypes.contains(name)
             || facts.wrapperTypes.contains(name) || facts.globalActors.contains(name)
+            || facts.readMacros.contains(LocKey(loc))
         {
             return true
         }
